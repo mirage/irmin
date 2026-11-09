@@ -19,6 +19,10 @@ open Cmdliner
 open Resolver
 module Graphql = Irmin_graphql_unix
 
+let src = Logs.Src.create "irmin.cli" ~doc:"Irmin command-line interface"
+
+module Log = (val Logs.src_log src : Logs.LOG)
+
 type eio = Import.eio
 
 let info (type a) (module S : Irmin.Generic_key.S with type Schema.Info.t = a)
@@ -101,15 +105,24 @@ let depth =
   in
   Arg.(value & opt (some int) None & doc)
 
+(* [print_exc exc] reports [exc], raised just before, and exits. Its
+   backtrace, if recorded, goes to the debug log ([-vv]): some libraries, such
+   as [git], record backtraces unconditionally, so recording them is not a
+   sign that the user asked for them. *)
 let print_exc exc =
+  let bt = Printexc.get_raw_backtrace () in
   (match exc with
   | Failure f -> Fmt.epr "ERROR: %s\n%!" f
   | e -> Fmt.epr "ERROR: %a\n%!" Fmt.exn e);
+  if Printexc.backtrace_status () then
+    Log.debug (fun l -> l "%a" Fmt.exn_backtrace (exc, bt));
   exit 1
 
 open Lwt.Syntax
 
-let run t = try t () with err -> print_exc err
+let run t =
+  try t () with Eio.Cancel.Cancelled _ as e -> raise e | err -> print_exc err
+
 let mk (fn : 'a) : 'a Term.t = Term.(const (fun () -> fn) $ setup_log)
 
 (* INIT *)
@@ -567,7 +580,7 @@ let watch ~env =
                    and type commit = S.commit)
                 path command proc)
          in
-         ()
+         Eio.Fiber.await_cancel ()
        in
        let command =
          let doc = Arg.info ~docv:"COMMAND" ~doc:"Command to execute" [] in
@@ -970,19 +983,25 @@ let default ~env =
 let commands = List.map create_command (help :: common_commands)
 
 let run ~default:x y =
-  Eio_main.run @@ fun env ->
-  Lwt_eio.with_event_loop ~clock:env#clock @@ fun _ ->
-  Eio.Switch.run @@ fun sw ->
-  Irmin.Backend.Watch.set_listen_dir_eio_hook ~sw (Eio.Stdenv.fs env)
-    (Irmin_watcher.hook (Irmin_watcher.v ~sw ()));
-  let env =
-    object
-      method cwd = Eio.Stdenv.cwd env
-      method clock = Eio.Stdenv.clock env
-      method sw = sw
-    end
-  in
-  let y = List.map (fun cmd -> cmd ~env) y in
-  match Cmd.eval (Cmd.group ~default:(x ~env) default_help y) with
+  match
+    Eio_main.run @@ fun env ->
+    Lwt_eio.with_event_loop ~clock:env#clock @@ fun _ ->
+    Eio.Switch.run @@ fun sw ->
+    Irmin.Backend.Watch.set_listen_dir_eio_hook ~sw (Eio.Stdenv.fs env)
+      (Irmin_watcher.hook (Irmin_watcher.v ~sw ()));
+    let env =
+      object
+        method cwd = Eio.Stdenv.cwd env
+        method clock = Eio.Stdenv.clock env
+        method sw = sw
+      end
+    in
+    let y = List.map (fun cmd -> cmd ~env) y in
+    (* Cmdliner must not catch the cancellation of [sw]. *)
+    Cmd.eval ~catch:false (Cmd.group ~default:(x ~env) default_help y)
+  with
   | 0 -> ()
   | _ -> exit 1
+  (* An error that escaped the commands, such as the one that cancelled [sw]
+     when the watcher failed. *)
+  | exception e -> print_exc e
