@@ -27,7 +27,7 @@ let () =
   Irmin_test.Store.run "irmin-fs.unix" ~slow:false ~sleep
     ~misc:
       [
-        ("watch", Test_fs_unix.misc ~fs ~watcher ~clock);
+        ("watch", Test_fs_unix.misc ~sw ~fs ~watcher ~clock);
         Test_fs_unix.symlinks ~path ~clock;
       ]
     [ (`Quick, suite) ]
