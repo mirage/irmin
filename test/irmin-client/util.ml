@@ -193,3 +193,125 @@ let upgrade ?origin ~port (ic, oc) =
 let with_connection ~port f =
   Lwt_eio.run_lwt @@ fun () ->
   Lwt_io.with_connection Unix.(ADDR_INET (inet_addr_loopback, port)) f
+
+(* The commands of the server, for their names and request types *)
+module Command =
+  Irmin_server.Command.Make (Lwt_io_channels) (Irmin_server.Conn.Codec.Bin)
+    (Store)
+
+module Watch = Command.Commands.Branch.Watch
+module Watch_key = Command.Commands.Branch.Watch_key
+
+(* Read the request of [Branch.watch] or [Branch.watch_key]: it must have no
+   [init]. *)
+let read_watch_request conn command =
+  if command = Watch.name then Conn.read conn Watch.req_t >|= ( = ) (Ok None)
+  else if command = Watch_key.name then
+    Conn.read conn Watch_key.req_t
+    >|= Result.fold ~ok:(fun (init, _) -> init = None) ~error:(fun _ -> false)
+  else Lwt.return_false
+
+(* A server which checks the handshake of each connection, and gives a watch
+   request without [init] to [answer]. It refuses any other request. *)
+let watch_handler answer _ (ic, oc) =
+  let conn = Conn.v ic oc in
+  Lwt.catch
+    (fun () ->
+      Conn.Handshake.V1.check (module Store) conn >>= function
+      | false -> Lwt.return_unit
+      | true -> (
+          Conn.Request.read_header conn >>= fun { command } ->
+          read_watch_request conn command >>= function
+          | true -> answer conn
+          | false -> Conn.err conn "unexpected request"))
+    (function
+      | End_of_file -> Lwt.return_unit
+      | exn ->
+          (* The test fails on its own, without the answer *)
+          Logs.err (fun l -> l "Watch server: %a" Fmt.exn exn);
+          Lwt.return_unit)
+
+(* The path of the Unix socket [name], without the socket of a former run. *)
+let fresh_socket name =
+  let uri = unix_uri name in
+  let path = Uri.path uri in
+  if Sys.file_exists path then Unix.unlink path;
+  (uri, Unix.ADDR_UNIX path)
+
+(* Run [f] with a [watch_handler] server on the Unix socket [name], in the
+   event loop of the tests. *)
+let with_watch_server name answer f =
+  let uri, addr = fresh_socket name in
+  let server =
+    Lwt_eio.run_lwt @@ fun () ->
+    Lwt_io.establish_server_with_client_address addr (watch_handler answer)
+  in
+  Fun.protect
+    (fun () -> f uri)
+    ~finally:(fun () ->
+      Lwt_eio.run_lwt @@ fun () -> Lwt_io.shutdown_server server)
+
+(* [stop_child pid] stops the child process [pid] with SIGTERM, and with
+   SIGKILL if it has not ended in time: it must not outlive the tests. *)
+let stop_child pid =
+  let kill signal =
+    try Unix.kill pid signal with Unix.Unix_error (Unix.ESRCH, _, _) -> ()
+  in
+  let reaped () =
+    match Unix.waitpid [ Unix.WNOHANG ] pid with
+    | 0, _ -> false
+    | _ -> true
+    | exception Unix.Unix_error (Unix.ECHILD, _, _) -> true
+  in
+  let rec wait tries =
+    if not (reaped ()) then
+      if tries > 0 then (
+        Unix.sleepf 0.05;
+        wait (tries - 1))
+      else (
+        Fmt.epr "Process %d did not stop, killing it@." pid;
+        kill Sys.sigkill;
+        try ignore (Unix.waitpid [] pid : int * Unix.process_status)
+        with Unix.Unix_error (Unix.ECHILD, _, _) -> ())
+  in
+  kill Sys.sigterm;
+  wait 40
+
+(* Fork a [watch_handler] server on the Unix socket [name], and wait until it
+   is listening. It runs in its own process with its own Lwt event loop, so
+   it must be forked before the Eio event loop starts, while no other domain
+   runs. It is stopped when the tests exit. *)
+let fork_watch_server name answer =
+  let uri, addr = fresh_socket name in
+  let ready_r, ready_w = Unix.pipe ~cloexec:true () in
+  Format.pp_print_flush Format.std_formatter ();
+  Format.pp_print_flush Format.err_formatter ();
+  flush_all ();
+  match Lwt_unix.fork () with
+  | 0 ->
+      Unix.close ready_r;
+      let serve () =
+        let ready = Lwt_unix.of_unix_file_descr ready_w in
+        Lwt_io.establish_server_with_client_address addr (watch_handler answer)
+        >>= fun (_ : Lwt_io.server) ->
+        Lwt_unix.write ready (Bytes.make 1 'r') 0 1 >>= fun (_ : int) ->
+        fst (Lwt.wait ())
+      in
+      let code =
+        match Lwt_main.run (serve ()) with
+        | () -> 0
+        | exception exn ->
+            Fmt.epr "Watch server: %a@." Fmt.exn exn;
+            1
+      in
+      Unix._exit code
+  | pid ->
+      Unix.close ready_w;
+      at_exit (fun () -> stop_child pid);
+      let ready =
+        Fun.protect
+          ~finally:(fun () -> Unix.close ready_r)
+          (fun () -> Unix.read ready_r (Bytes.create 1) 0 1)
+      in
+      if ready = 0 then Fmt.failwith "The server on %a has exited" Uri.pp uri;
+      uri
