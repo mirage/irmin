@@ -24,6 +24,13 @@
     it, the `show` command of `irmin-tezos-explorer` only reports an error
     (@balat)
 
+### Fixed
+
+- **irmin-server**
+  - Refuse the `unsafe_add` commands whose hash is not the hash of the value.
+    A client could store a value under the hash of another object, which then
+    became unreadable (#2434, @balat)
+
 ## 3.11.0 (2025-06-19)
 
 ### Added
