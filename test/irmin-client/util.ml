@@ -152,7 +152,7 @@ let wait_for_server ?server uri =
 (* Fork a server and wait until it is listening. The processes are forked
    before the first client is created: a child must not inherit the
    connections of the tests. *)
-let fork_server uri =
+let fork_server ?allowed_origins uri =
   (* The server of a run which was killed may still hold the Unix socket: it
      must not be taken for this one. *)
   (match Uri.scheme uri with
@@ -164,7 +164,7 @@ let fork_server uri =
     fork @@ fun () ->
     let () = Irmin.Backend.Watch.set_listen_dir_hook Irmin_watcher.hook in
     let conf = Irmin_mem.config () in
-    Lwt_main.run (Server.v ~uri conf >>= Server.serve)
+    Lwt_main.run (Server.v ?allowed_origins ~uri conf >>= Server.serve)
   in
   wait_for_server ~server uri;
   server
@@ -252,7 +252,7 @@ let send_command conn command =
   Conn.Request.write_header conn (Conn.Request.v_header ~command)
 
 (* Ask the websocket server on [port] to upgrade a connection. *)
-let upgrade ?origin port (ic, oc) =
+let upgrade ?(headers = []) port (ic, oc) =
   let headers =
     [
       Fmt.str "Host: 127.0.0.1:%d" port;
@@ -261,7 +261,7 @@ let upgrade ?origin port (ic, oc) =
       "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==";
       "Sec-WebSocket-Version: 13";
     ]
-    @ match origin with None -> [] | Some o -> [ "Origin: " ^ o ]
+    @ headers
   in
   let request =
     String.concat "\r\n" (("GET / HTTP/1.1" :: headers) @ [ ""; "" ])
