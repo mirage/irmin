@@ -183,6 +183,42 @@ let free_port () =
 let loopback_uri scheme port =
   Uri.of_string (Fmt.str "%s://127.0.0.1:%d" scheme port)
 
+type watcher = {
+  server : int;
+  watcher : int;
+  ready : Lwt_unix.file_descr;
+  server_gone : Lwt_unix.file_descr;
+}
+
+(* A process watching a branch of its own server. It says when the watch is
+   set. Once told that the server is gone, it removes the watch and exits. *)
+let fork_watcher uri =
+  let server = fork_server uri in
+  let ready_r, ready_w = Unix.pipe () and gone_r, gone_w = Unix.pipe () in
+  let watcher =
+    fork @@ fun () ->
+    Unix.close ready_r;
+    Unix.close gone_w;
+    let ready = Lwt_unix.of_unix_file_descr ready_w
+    and gone = Lwt_unix.of_unix_file_descr gone_r in
+    Lwt_main.run
+      ( Client.Repo.v (Irmin_client_unix.config uri) >>= fun repo ->
+        Client.Branch.watch repo "main" (fun _ -> Lwt.return_unit)
+        >>= fun watch ->
+        Lwt_unix.write ready (Bytes.make 1 'r') 0 1 >>= fun (_ : int) ->
+        Lwt_unix.read gone (Bytes.create 1) 0 1 >>= fun (_ : int) ->
+        (* The end of the connection is seen before the watch is removed *)
+        Lwt_unix.sleep 0.2 >>= fun () -> Client.unwatch watch )
+  in
+  Unix.close ready_w;
+  Unix.close gone_r;
+  {
+    server;
+    watcher;
+    ready = Lwt_unix.of_unix_file_descr ready_r;
+    server_gone = Lwt_unix.of_unix_file_descr gone_w;
+  }
+
 let run_server s =
   let local scheme = loopback_uri scheme (free_port ()) in
   let kind, uri =
@@ -273,6 +309,108 @@ let upgrade ?origin port (ic, oc) =
 
 let with_local_connection port f =
   Lwt_io.with_connection Unix.(ADDR_INET (inet_addr_loopback, port)) f
+
+(* The commands of the server, for their names and request types *)
+module Command =
+  Irmin_server.Command.Make (Lwt_io_channels) (Irmin_server.Conn.Codec.Bin)
+    (Store)
+
+module Watch = Command.Commands.Branch.Watch
+module Watch_key = Command.Commands.Branch.Watch_key
+
+(* Read the request of [Branch.watch] or [Branch.watch_key]: it must have no
+   [init]. *)
+let read_watch_request conn command =
+  if command = Watch.name then Conn.read conn Watch.req_t >|= ( = ) (Ok None)
+  else if command = Watch_key.name then
+    Conn.read conn Watch_key.req_t
+    >|= Result.fold ~ok:(fun (init, _) -> init = None) ~error:(fun _ -> false)
+  else Lwt.return_false
+
+(* Run [f] with a server on the Unix socket [name], in the test process. The
+   server checks the handshake of each connection, and gives a watch request
+   without [init] to [answer]. It refuses any other request. *)
+let with_watch_server name answer f =
+  let uri = unix_uri name in
+  let path = Uri.path uri in
+  if Sys.file_exists path then Unix.unlink path;
+  let handler _ (ic, oc) =
+    let conn = Conn.v ic oc in
+    Lwt.catch
+      (fun () ->
+        Conn.Handshake.V1.check (module Store) conn >>= function
+        | false -> Lwt.return_unit
+        | true -> (
+            Conn.Request.read_header conn >>= fun { command } ->
+            read_watch_request conn command >>= function
+            | true -> answer conn
+            | false -> Conn.err conn "unexpected request"))
+      (function
+        | End_of_file -> Lwt.return_unit
+        | exn ->
+            (* The test fails on its own, without the answer *)
+            Logs.err (fun l -> l "Watch server: %a" Fmt.exn exn);
+            Lwt.return_unit)
+  in
+  Lwt_io.establish_server_with_client_address (Unix.ADDR_UNIX path) handler
+  >>= fun server ->
+  Lwt.finalize (fun () -> f uri) (fun () -> Lwt_io.shutdown_server server)
+
+(* Fork a server on the Unix socket [name] which answers each watch request
+   with [answer], sent as it is, then waits for the end of the connection.
+   It sends the handshake of each client back, which is the answer of a
+   server of the same store. The server does not use Lwt: each connection
+   is served by its own process, with blocking reads and writes. It serves
+   until the tests exit. *)
+let fork_raw_watch_server name answer =
+  let uri = unix_uri name in
+  let path = Uri.path uri in
+  (try Unix.unlink path with Unix.Unix_error (Unix.ENOENT, _, _) -> ());
+  let serve_connection fd =
+    let ic = Unix.in_channel_of_descr fd
+    and oc = Unix.out_channel_of_descr fd in
+    let read_message () =
+      let header = really_input_string ic 8 in
+      let length = Int64.to_int (String.get_int64_be header 0) in
+      header ^ really_input_string ic length
+    in
+    (* The handshake *)
+    output_string oc (read_message ());
+    flush oc;
+    (* The request: its command name, then its message *)
+    let (_ : string) = really_input_string ic (input_byte ic) in
+    let (_ : string) = read_message () in
+    output_string oc answer;
+    flush oc;
+    let rec wait_end () =
+      let (_ : char) = input_char ic in
+      wait_end ()
+    in
+    wait_end ()
+  in
+  let serve () =
+    (* The processes of the connections are reaped by the system *)
+    Sys.set_signal Sys.sigchld Sys.Signal_ignore;
+    let socket = Unix.socket Unix.PF_UNIX Unix.SOCK_STREAM 0 in
+    Unix.bind socket (Unix.ADDR_UNIX path);
+    Unix.listen socket 8;
+    let rec accept () =
+      let fd, _ = Unix.accept ~cloexec:true socket in
+      (match Unix.fork () with
+      | 0 ->
+          Unix.close socket;
+          (* The client ends the connection when it wants *)
+          (try serve_connection fd
+           with End_of_file | Sys_error _ | Unix.Unix_error _ -> ());
+          Unix._exit 0
+      | _ -> Unix.close fd);
+      accept ()
+    in
+    accept ()
+  in
+  let server = fork serve in
+  wait_for_server ~server uri;
+  uri
 
 let suite client all =
   List.map
