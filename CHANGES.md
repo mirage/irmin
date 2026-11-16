@@ -52,6 +52,8 @@
     notification, so that a server sending many of them cannot block the
     client. Close the connection of a watch which cannot be set
     (#2431, @balat)
+  - Close the connection of the client when its handshake fails (#2438,
+    @balat)
 - **irmin-server**
   - Return an error instead of raising `Assert_failure` when a binary message
     has more bytes than its value (#2431, @balat)
