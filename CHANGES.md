@@ -9,6 +9,10 @@
     notification, so that a server sending many of them cannot block the
     client. Close the connection of a watch which cannot be set
     (#2422, @balat)
+  - Do not stop the program of a Unix client on a websocket error, and close
+    its websocket when the client is closed. Only the binary messages of the
+    websocket are given to the client: the text frames, pings and pongs are
+    ignored (#2428, @balat)
 
 - **irmin-server**
   - Return an error instead of raising `Assert_failure` when a binary message
