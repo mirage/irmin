@@ -11,6 +11,9 @@
     store, an index reconstructed in place, or a copy replaces them instead
     of writing to their targets. File system errors when creating or opening
     files are returned as `Io_misc` errors (#2419, @balat)
+  - The `with_handler` of the inodes also applies to the ones decoded with
+    `Irmin.Type`, which can then read their children from a store
+    (#2434, @balat)
 - **irmin-fs**
   - A file that exists but cannot be read (permission denied, loop of
     symbolic links) raises an error instead of being taken for an absent
