@@ -1,3 +1,25 @@
+## Unreleased
+
+### Changed
+
+- **irmin-pack**
+  - **Breaking**: branch names longer than 64 KiB are refused. Writing one
+    raises `Invalid_argument`, and a store which already holds one can no
+    longer be opened: it fails with `Decoding_error` (#2446, @balat)
+
+### Fixed
+
+- **irmin-pack**
+  - Opening a store in read-write mode, or reading its branches, fails with
+    `Decoding_error` when the branch store is corrupted. A key length which
+    is negative was raising `Invalid_argument`, and a large one allocated a
+    buffer of that size before the read failed (#2446, @balat)
+  - A read-only store stops before an entry which goes beyond the end of the
+    branch store, like an entry in the middle of its write, and reads it once
+    it is complete. The branches after it are not read until then: if the
+    entry is corrupted, they stay hidden, also from the read-only checks of
+    `irmin-fsck`. A warning is logged once per such entry (#2446, @balat)
+
 ## 3.11.0 (2025-06-19)
 
 ### Added
