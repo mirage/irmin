@@ -54,6 +54,9 @@ module type S = sig
               the {!total_entry_length} (including the hash and the kind). *)
     }
 
+    val min_length : int
+    (** The length of the shortest entry: a hash and a kind. *)
+
     val total_entry_length : t -> int option
   end
 
@@ -85,6 +88,12 @@ end
 
 module type Sigs = sig
   exception Invalid_read of string
+
+  exception Corrupted_store of string
+  (** Raised when an entry of the pack file cannot be decoded or has an invalid
+      length, or when [unsafe_find ~check_integrity:true] reads an entry whose
+      hash is not the expected one. *)
+
   exception Dangling_hash
 
   module type S = S

@@ -79,6 +79,7 @@ module type Sigs = sig
     ?indexing_strategy:Indexing_strategy.t ->
     ?use_fsync:bool ->
     ?no_migrate:bool ->
+    ?max_entry_length:int ->
     ?lower_root:string option ->
     string ->
     Irmin.config

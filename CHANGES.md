@@ -1,3 +1,39 @@
+## Unreleased
+
+### Added
+
+- **irmin-pack**
+  - Add `Pack_value.Kind.of_magic`, and expose `Pack_store.Corrupted_store`
+    (#2448, @balat)
+
+### Changed
+
+- **irmin-pack**
+  - Breaking change: an entry of the pack file longer than the new
+    configuration key `Irmin_pack.Conf.max_entry_length` (1 GB by default) is
+    refused when it is read, with `Pack_store.Corrupted_store`, including by
+    the GC. A store that holds such an entry can no longer be read, unless
+    the limit is raised with this key. The key must be positive and at most
+    `Int32.max_int`, the largest length that the index can hold
+    (#2448, @balat)
+
+### Fixed
+
+- **irmin-pack**
+  - Raise `Pack_store.Corrupted_store` when an entry of the pack file has an
+    unknown kind, the kind of another store, or an unknown entry of the
+    dictionary, instead of `Failure`, `Assert_failure` or an anonymous
+    exception. Check the length of an entry before allocating its buffer: a
+    length longer than 64 KiB must match the header of the entry. A lookup in
+    the index raises ``Pack_error (`Index_failure _)``, instead of `Failure`,
+    when the entry cannot be decoded (#2448, @balat)
+  - The GC checks the lengths of the entries that it copies without decoding
+    them. When it finds a corrupted entry, it fails with a
+    ``Gc_process_error`` which tells why: the message was lost before
+    (#2448, @balat)
+  - The integrity check counts the corrupted entries, instead of stopping
+    with an exception (#2448, @balat)
+
 ## 3.11.0 (2025-06-19)
 
 ### Added

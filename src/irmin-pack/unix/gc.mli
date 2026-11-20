@@ -27,6 +27,7 @@ module Make
   val v :
     root:string ->
     lower_root:string option ->
+    max_entry_length:int ->
     output:[ `External of string | `Root ] ->
     generation:int ->
     unlink:bool ->
