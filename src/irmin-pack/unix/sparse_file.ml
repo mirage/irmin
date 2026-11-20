@@ -16,58 +16,90 @@
 
 open Import
 include Sparse_file_intf
-module BigArr1 = Bigarray.Array1
 
-type int64_bigarray = (int64, Bigarray.int64_elt, Bigarray.c_layout) BigArr1.t
+let corrupted fmt =
+  Fmt.kstr (fun msg -> `Corrupted_mapping_file (__FILE__ ^ ": " ^ msg)) fmt
 
-module Int64_mmap (Io : Io.S) : sig
+(* A read-only file of 64-bit integers, read by sectors when they are first
+   needed. *)
+module Int64_file (Io : Io.S) : sig
   type t
 
-  val open_ro : fn:string -> sz:int -> (t, [> Io.open_error ]) result
+  val open_ro :
+    fn:string ->
+    sz:int ->
+    (t, [> Io.open_error | `Corrupted_mapping_file of string ]) result
+
   val length : t -> int
   val get : t -> int -> Int64.t
   val close : t -> (unit, [> Io.close_error ]) result
 end = struct
+  (* Sector ids are small consecutive integers: they are their own hash. *)
+  module Sectors = Hashtbl.Make (struct
+    type t = int
+
+    let equal = Int.equal
+    let hash = Fun.id
+  end)
+
+  (* Only the sectors which are read are kept in memory: the size of the file
+     comes from the control file, and nothing is allocated in proportion to
+     it. *)
   type t = {
-    fn : string;
     fd : Io.t;
-    loaded : bool array;
-    mutable arr : int64_bigarray;
+    length : int;
+    sectors : Bytes.t Sectors.t;
+    mutable last : int * Bytes.t;
+        (** The last sector used, as a single value so that it is always
+            consistent. *)
   }
 
   let sector_size = 512
-  let length t = BigArr1.dim t.arr
+  let length t = t.length
 
   let open_ro ~fn ~sz =
     let open Result_syntax in
     assert (Sys.file_exists fn);
-    let+ fd = Io.open_ ~path:fn ~readonly:true in
-    let size = sz / 8 in
-    let arr = BigArr1.create Bigarray.Int64 Bigarray.c_layout size in
-    let loaded = Array.make (1 + (sz / sector_size)) false in
-    { fn; fd; arr; loaded }
+    (* The size comes from the control file: it must not be larger than the
+       file *)
+    let* file_size = Io.size_of_path fn in
+    if sz < 0 || Int63.Syntax.(Int63.of_int sz > file_size) then
+      Error
+        (corrupted "mapping size %d instead of at most %a" sz Int63.pp file_size)
+    else
+      let+ fd = Io.open_ ~path:fn ~readonly:true in
+      {
+        fd;
+        length = sz / 8;
+        sectors = Sectors.create 16;
+        last = (-1, Bytes.empty);
+      }
 
   let close t = Io.close t.fd
 
   let load t sector_id =
-    if not t.loaded.(sector_id) then (
-      let sector_start = sector_id * sector_size in
-      let nb = min sector_size (length t - sector_start) in
-      let len = 8 * nb in
-      let bytes = Bytes.create len in
-      Io.read_exn t.fd ~off:(Int63.of_int (8 * sector_start)) ~len bytes;
-      for i = 0 to nb - 1 do
-        t.arr.{sector_start + i} <- Bytes.get_int64_le bytes (8 * i)
-      done;
-      t.loaded.(sector_id) <- true)
+    let sector_start = sector_id * sector_size in
+    let nb = min sector_size (t.length - sector_start) in
+    let len = 8 * nb in
+    let bytes = Bytes.create len in
+    Io.read_exn t.fd ~off:(Int63.of_int (8 * sector_start)) ~len bytes;
+    Sectors.replace t.sectors sector_id bytes;
+    bytes
 
-  let ensure_loaded t i =
-    let sector_id = i / sector_size in
-    if not t.loaded.(sector_id) then load t sector_id
+  let sector t sector_id =
+    match t.last with
+    | id, bytes when id = sector_id -> bytes
+    | _ ->
+        let bytes =
+          match Sectors.find_opt t.sectors sector_id with
+          | Some bytes -> bytes
+          | None -> load t sector_id
+        in
+        t.last <- (sector_id, bytes);
+        bytes
 
   let get t i =
-    ensure_loaded t i;
-    t.arr.{i}
+    Bytes.get_int64_le (sector t (i / sector_size)) (8 * (i mod sector_size))
 end
 
 module Make (Io : Io.S) = struct
@@ -75,26 +107,26 @@ module Make (Io : Io.S) = struct
   module Errs = Io_errors.Make (Io)
 
   module Mapping_file = struct
-    module Int64_mmap = Int64_mmap (Io)
+    module Int64_file = Int64_file (Io)
 
-    let ( .%{} ) = Int64_mmap.get
+    let ( .%{} ) = Int64_file.get
 
-    type t = Int64_mmap.t
+    type t = Int64_file.t
+
+    let entry_size = 3 * 8
 
     let open_map ~path ~size =
       match Io.classify_path path with
       | `File ->
-          let open Result_syntax in
-          let* mmap = Int64_mmap.open_ro ~fn:path ~sz:size in
-          if Int64_mmap.length mmap mod 3 = 0 then Ok mmap
+          if size mod entry_size = 0 then Int64_file.open_ro ~fn:path ~sz:size
           else
             Error
-              (`Corrupted_mapping_file
-                (__FILE__ ^ ": mapping mmap size did not meet size requirements"))
+              (corrupted "mapping size %d is not a multiple of %d" size
+                 entry_size)
       | _ -> Error (`No_such_file_or_directory path)
 
-    let close = Int64_mmap.close
-    let entry_count t = Int64_mmap.length t / 3
+    let close = Int64_file.close
+    let entry_count t = Int64_file.length t / 3
     let entry_idx i = i * 3
     let entry_off t i = t.%{entry_idx i} |> Int63.of_int64
     let entry_poff t i = t.%{entry_idx i + 1} |> Int63.of_int64
@@ -129,6 +161,32 @@ module Make (Io : Io.S) = struct
               len = entry_len arr i;
             }
           in
+          (* The mapping file is read lazily: only the entry which is found
+             is checked, against the previous one. Reading the previous one
+             may load one more sector of the mapping. *)
+          let after_previous =
+            i = 0
+            ||
+            let prev_off = entry_off arr (i - 1) in
+            let prev_len = Int63.of_int (entry_len arr (i - 1)) in
+            let open Int63.Syntax in
+            Int63.zero <= prev_off
+            && prev_off < entry.off
+            && prev_len <= entry.off - prev_off
+          in
+          (* [off] and [off + entry.len] are between 0 and [max_int] *)
+          let in_range off =
+            let open Int63.Syntax in
+            Int63.zero <= off && off <= Int63.max_int - Int63.of_int entry.len
+          in
+          if
+            entry.len <= 0
+            || (not (in_range entry.off))
+            || (not (in_range entry.poff))
+            || not after_previous
+          then
+            raise
+              (Errors.Pack_error (corrupted "invalid entry %d of the mapping" i));
           if i == 0 && entry.off > off then `Before entry else `Inside entry
   end
 

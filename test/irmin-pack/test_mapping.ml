@@ -103,10 +103,137 @@ let test ~full_seg_length ~random_test_count =
   aux 0;
   Lwt.return_unit
 
+(** Write a mapping file with [entries] [(off, poff, len)], and a data file. *)
+let write_mapping entries =
+  Io.mkdir test_dir |> ignore;
+  let mapping = Irmin_pack.Layout.V5.mapping ~root:test_dir ~generation:1 in
+  let data = Irmin_pack.Layout.V5.prefix ~root:test_dir ~generation:1 in
+  let write path contents =
+    Io.unlink path |> ignore;
+    let io = Io.create ~path ~overwrite:true |> Errs.raise_if_error in
+    Io.write_string io ~off:Int63.zero contents |> Errs.raise_if_error;
+    Io.close io |> Errs.raise_if_error
+  in
+  let buf = Buffer.create 64 in
+  List.iter
+    (fun (off, poff, len) ->
+      List.iter
+        (fun x -> Buffer.add_int64_le buf (Int64.of_int x))
+        [ off; poff; len ])
+    entries;
+  write mapping (Buffer.contents buf);
+  write data (String.make 100 'x');
+  (mapping, data, Buffer.length buf)
+
+let check_corrupted msg = function
+  | Error (`Corrupted_mapping_file _) -> ()
+  | Error e -> Errs.raise_error e
+  | Ok _ -> Alcotest.failf "%s: the corruption is not detected" msg
+
+(** The size of the mapping comes from the control file: it is checked against
+    the size of the file and the size of the entries. *)
+let test_mapping_size () =
+  let mapping, data, size = write_mapping [ (0, 0, 10); (10, 10, 10) ] in
+  let open_ro mapping_size = Sparse_file.open_ro ~mapping_size ~mapping ~data in
+  check_corrupted "larger" (open_ro (size + (24 * 1000)));
+  check_corrupted "one byte too long" (open_ro (size + 1));
+  check_corrupted "one entry too long" (open_ro (size + 24));
+  check_corrupted "not a multiple of 24" (open_ro 25);
+  check_corrupted "negative" (open_ro (-24));
+  let sparse = open_ro size |> Errs.raise_if_error in
+  Sparse_file.close sparse |> Errs.raise_if_error;
+  Lwt.return_unit
+
+(** The entries found in the mapping are checked. *)
+let test_mapping_entries () =
+  let check ?(off = 12) msg entries =
+    let mapping, data, mapping_size = write_mapping entries in
+    let sparse =
+      Sparse_file.open_ro ~mapping_size ~mapping ~data |> Errs.raise_if_error
+    in
+    let buf = Bytes.create 1 in
+    let r =
+      Errs.catch (fun () ->
+          Sparse_file.read_exn sparse ~off:(Int63.of_int off) ~len:1 buf)
+    in
+    Sparse_file.close sparse |> Errs.raise_if_error;
+    check_corrupted msg r
+  in
+  check "overlapping entries" [ (0, 0, 10); (5, 10, 10) ];
+  check ~off:11 "empty entry" [ (0, 0, 10); (12, 10, 0); (20, 10, 10) ];
+  check "negative poff" [ (10, -10, 10) ];
+  check "negative off" [ (-10, 0, 30) ];
+  check ~off:25 "negative previous off" [ (-10, 0, 5); (20, 10, 10) ];
+  (* [5 + max_int - 1] overflows *)
+  check "huge previous length" [ (5, 0, max_int); (10, 10, 10) ];
+  check "poff overflow" [ (0, max_int - 1, 100) ];
+  Lwt.return_unit
+
+(** The virtual memory of the process, when it can be read (on Linux). Unlike
+    [Gc.allocated_bytes], it counts the memory allocated outside of the OCaml
+    heap, such as bigarrays. Pages are counted as 4 KiB, the smallest size. *)
+let virtual_memory () =
+  match open_in "/proc/self/statm" with
+  | exception Sys_error _ -> None
+  | ch -> (
+      let line =
+        Fun.protect ~finally:(fun () -> close_in ch) (fun () -> input_line ch)
+      in
+      match String.split_on_char ' ' line with
+      | pages :: _ -> Option.map (fun p -> p * 4096) (int_of_string_opt pages)
+      | [] -> None)
+
+(** A mapping file can be sparse, so its size does not bound the memory used to
+    read it: nothing is allocated in proportion to it, in the OCaml heap or
+    outside of it. *)
+let test_mapping_memory () =
+  let mapping, data, _ = write_mapping [ (0, 0, 10) ] in
+  (* Large enough for the growth of the OCaml heap or of the stacks to stay
+     under the limit, and small enough to be written quickly where sparse files
+     are not supported. *)
+  let mapping_size = 24 lsl 21 in
+  Unix.truncate mapping mapping_size;
+  let memory_before = virtual_memory () in
+  let allocated_before = Gc.allocated_bytes () in
+  let sparse =
+    Sparse_file.open_ro ~mapping_size ~mapping ~data |> Errs.raise_if_error
+  in
+  (* The window of [Gc.allocated_bytes] ends here, so that it only counts the
+     opening of the mapping. *)
+  let allocated = Gc.allocated_bytes () -. allocated_before in
+  let buf = Bytes.create 1 in
+  let r =
+    Errs.catch (fun () ->
+        Sparse_file.read_exn sparse ~off:(Int63.of_int 5) ~len:1 buf)
+  in
+  let memory =
+    match (memory_before, virtual_memory ()) with
+    | Some before, Some after -> after - before
+    | _ -> 0
+  in
+  Sparse_file.close sparse |> Errs.raise_if_error;
+  Io.unlink mapping |> Errs.raise_if_error;
+  if allocated > 65536. || memory > mapping_size / 2 then
+    Alcotest.failf
+      "%.0f bytes allocated and %d bytes of virtual memory to read a mapping \
+       of %d bytes"
+      allocated memory mapping_size;
+  (* The last entry is made of zeros: the offset is after it. *)
+  match r with
+  | Error (`Invalid_sparse_read _) -> Lwt.return_unit
+  | Error e -> Errs.raise_error e
+  | Ok () -> Alcotest.fail "read after the end of the mapping"
+
 let tests =
   [
     Alcotest_lwt.test_case "test mapping on small inputs" `Quick
       (fun _switch () -> test ~full_seg_length:10 ~random_test_count:1000);
     Alcotest_lwt.test_case "test mapping on large inputs" `Quick
       (fun _switch () -> test ~full_seg_length:10000 ~random_test_count:100);
+    Alcotest_lwt.test_case "test mapping size" `Quick (fun _switch () ->
+        test_mapping_size ());
+    Alcotest_lwt.test_case "test mapping entries" `Quick (fun _switch () ->
+        test_mapping_entries ());
+    Alcotest_lwt.test_case "test mapping memory" `Quick (fun _switch () ->
+        test_mapping_memory ());
   ]
