@@ -31,8 +31,8 @@ depends: [
 ]
 
 # The show command of irmin-tezos-explorer needs notty, which does not
-# support OCaml 5.4 yet.
-depopts: [ "notty" ]
+# support OCaml 5.4 yet, and uutf, which notty depends on.
+depopts: [ "notty" "uutf" {>= "1.0.0"} ]
 conflicts: [ "notty" {< "0.2.3"} ]
 
 synopsis: "Utils for Irmin-pack"
