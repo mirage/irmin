@@ -589,7 +589,7 @@ let misc ~sr ~fs ~domain_mgr =
     ("test_nearest_geq", Test_nearest_geq.tests);
     ("layout", Layout.tests ~fs);
     ("dispatcher", Test_dispatcher.tests ~fs ~domain_mgr);
-    ("corrupted", Test_corrupted.tests ~fs);
+    ("corrupted", Test_corrupted.tests ~fs ~domain_mgr);
     ("snapshot_gc", Test_gc.Snapshot.tests ~fs ~domain_mgr);
     ("async tasks", Test_async.tests ~domain_mgr);
     ("indexing strategy", Test_indexing_strategy.tests ~fs);

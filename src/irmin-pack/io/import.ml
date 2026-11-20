@@ -70,6 +70,11 @@ module Conf = Irmin_pack.Conf
 module Layout = Irmin_pack.Layout
 module Indexable = Irmin_pack.Indexable
 
+(* The largest entry which is read. The lengths read from the files are bounded
+   by it: the end of the data comes from the control file, and a suffix file can
+   be sparse. *)
+let max_entry_length = 1_000_000_000 (* 1 GB *)
+
 module Result_syntax = struct
   let ( let+ ) res f = Result.map f res
   let ( let* ) = Result.bind
