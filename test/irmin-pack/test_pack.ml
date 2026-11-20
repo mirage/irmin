@@ -572,6 +572,7 @@ let misc =
     ("test_nearest_geq", Test_nearest_geq.tests);
     ("layout", Layout.tests);
     ("dispatcher", Test_dispatcher.tests);
+    ("conf", Test_conf.tests);
     ("corrupted", Test_corrupted.tests);
     ("snapshot_gc", Test_gc.Snapshot.tests);
     ("async tasks", Test_async.tests);

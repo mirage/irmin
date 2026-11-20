@@ -80,6 +80,7 @@ module Key : sig
   val indexing_strategy : Indexing_strategy.t Irmin.Backend.Conf.key
   val use_fsync : bool Irmin.Backend.Conf.key
   val no_migrate : bool Irmin.Backend.Conf.key
+  val max_entry_length : int Irmin.Backend.Conf.key
 end
 
 val fresh : Irmin.Backend.Conf.t -> bool
@@ -128,6 +129,14 @@ val use_fsync : Irmin.Backend.Conf.t -> bool
 val no_migrate : Irmin.Backend.Conf.t -> bool
 (** Flag to prevent migration of data. Default [false]. *)
 
+val max_entry_length : Irmin.Backend.Conf.t -> int
+(** The largest length, in bytes, of an entry of the pack file. Default
+    [1_000_000_000] (1 GB). Longer entries are refused.
+
+    The value must be positive and at most [Int32.max_int] (2 GiB minus one
+    byte), the largest length that the index can hold: [init] and
+    [max_entry_length] raise [Invalid_argument] otherwise. *)
+
 val init :
   ?fresh:bool ->
   ?readonly:bool ->
@@ -138,6 +147,7 @@ val init :
   ?indexing_strategy:Indexing_strategy.t ->
   ?use_fsync:bool ->
   ?no_migrate:bool ->
+  ?max_entry_length:int ->
   ?lower_root:string option ->
   string ->
   Irmin.config
