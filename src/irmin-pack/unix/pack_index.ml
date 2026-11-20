@@ -87,7 +87,14 @@ module Make (K : Irmin.Hash.S) = struct
     | Failure msg -> Error (`Index_failure msg)
 
   let add ?overcommit t k v = replace ?overcommit t k v
-  let find t k = match find t k with exception Not_found -> None | h -> Some h
+
+  (* An entry of the index which cannot be decoded raises [Failure]. *)
+  let find t k =
+    match find t k with
+    | exception Not_found -> None
+    | exception Failure msg -> raise (Errors.Pack_error (`Index_failure msg))
+    | h -> Some h
+
   let close_exn t = Index.close t
 
   let close t =
