@@ -30,6 +30,7 @@ module Make
     domain_mgr:_ Eio.Domain_manager.t ->
     root:Eio.Fs.dir_ty Eio.Path.t ->
     lower_root:Eio.Fs.dir_ty Eio.Path.t option ->
+    max_entry_length:int ->
     output:[ `External of Eio.Fs.dir_ty Eio.Path.t | `Root ] ->
     generation:int ->
     unlink:bool ->

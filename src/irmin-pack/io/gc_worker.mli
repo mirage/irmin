@@ -26,6 +26,7 @@ module Make
   val run_and_output_result :
     fs:Eio.Fs.dir_ty Eio.Path.t ->
     lower_root:Eio.Fs.dir_ty Eio.Path.t option ->
+    max_entry_length:int ->
     generation:int ->
     new_files_path:Eio.Fs.dir_ty Eio.Path.t ->
     Eio.Fs.dir_ty Eio.Path.t ->
