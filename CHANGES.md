@@ -21,6 +21,23 @@
     it, the `show` command of `irmin-tezos-explorer` only reports an error
     (@balat)
 
+## 3.12.0 (unreleased)
+
+### Fixed
+
+- **irmin-pack**
+  - Opening a store in read-write mode, or reading its branches, fails with
+    `Decoding_error` when the branch store is corrupted. A key length which
+    is negative was raising `Invalid_argument`, and a large one allocated a
+    buffer of that size before the read failed. Branch names longer than
+    64 KiB are refused: writing one raises `Invalid_argument`, and a longer
+    key length read from the file is a `Decoding_error` (#2447, @balat)
+  - A read-only store stops before an entry which goes beyond the end of the
+    branch store, like an entry in the middle of its write, and reads it once
+    it is complete. The branches after it are not read until then: if the
+    entry is corrupted, they stay hidden, also from the read-only checks of
+    `irmin-fsck`. A warning is logged once per such entry (#2447, @balat)
+
 ## 3.11.0 (2025-06-19)
 
 ### Added
