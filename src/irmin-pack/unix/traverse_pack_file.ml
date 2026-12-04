@@ -385,6 +385,12 @@ end = struct
           (iter_pack_entry ~always v, finalise v, "Checking and fixing index")
     in
     let run_duration = Mtime_clock.counter () in
+    (match Conf.lower_root config with
+    | Some _ ->
+        [%log.warn
+          "The volumes of the lower layer are not traversed: only the upper \
+           layer is."]
+    | None -> ());
     let fm = File_manager.open_ro config |> Errs.raise_if_error in
     let dispatcher = Dispatcher.v fm |> Errs.raise_if_error in
     let total = Dispatcher.end_offset dispatcher in
