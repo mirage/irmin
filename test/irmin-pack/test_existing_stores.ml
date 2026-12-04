@@ -22,9 +22,10 @@ let src = Logs.Src.create "tests.integrity_checks" ~doc:"Test integrity checks"
 module Log = (val Logs.src_log src : Logs.LOG)
 
 let config ?(readonly = false) ?(fresh = true)
-    ?(indexing_strategy = Irmin_pack.Indexing_strategy.always) root =
+    ?(indexing_strategy = Irmin_pack.Indexing_strategy.always) ?lower_root root
+    =
   Irmin_pack.config ~readonly ~index_log_size:1000 ~indexing_strategy ~fresh
-    root
+    ~lower_root root
 
 let archive =
   [
@@ -163,6 +164,189 @@ module Test_reconstruct = struct
     let allowed = S.Gc.is_allowed repo in
     Alcotest.(check bool)
       "deleting gc not allowed on stores with V1 objects" allowed false;
+    S.Repo.close repo
+
+  (* [with_logs f] is the result of [f ()] with the warnings and the app
+     messages that it logged, in order. They still reach the current
+     reporter. *)
+  let with_logs f =
+    let logged = ref [] in
+    let previous = Logs.reporter () in
+    let report src level ~over k msgf =
+      match level with
+      | Logs.Warning | Logs.App ->
+          msgf @@ fun ?header ?tags fmt ->
+          Fmt.kstr
+            (fun msg ->
+              logged := (level, msg) :: !logged;
+              previous.Logs.report src level ~over k (fun m ->
+                  m ?header ?tags "%s" msg))
+            fmt
+      | _ -> previous.Logs.report src level ~over k msgf
+    in
+    Logs.set_reporter { Logs.report };
+    Fun.protect
+      ~finally:(fun () -> Logs.set_reporter previous)
+      (fun () ->
+        let result = f () in
+        (result, List.rev !logged))
+
+  let contains ~sub s =
+    let n = String.length sub in
+    let rec from i =
+      i + n <= String.length s && (String.sub s i n = sub || from (i + 1))
+    in
+    from 0
+
+  let about_lower_layer msg = contains ~sub:"lower layer" msg
+
+  (* [check_index name conf] runs [`Check_index] on [conf], and returns the
+     number of warnings about the lower layer and the final message. *)
+  let check_index name conf =
+    let (), logs =
+      with_logs (fun () -> S.test_traverse_pack_file `Check_index conf)
+    in
+    let warnings =
+      List.filter
+        (fun (level, msg) -> level = Logs.Warning && about_lower_layer msg)
+        logs
+    in
+    match
+      List.rev logs |> List.find_opt (fun (level, _) -> level = Logs.App)
+    with
+    | Some (_, final) -> (List.length warnings, final)
+    | None -> Alcotest.failf "%s: no final message" name
+
+  (* The configurations that [irmin-fsck] builds (see [Checks]): they never set
+     [lower_root]. *)
+  let fsck_reconstruct_conf root =
+    Irmin_pack.Conf.init ~readonly:false ~fresh:false ~no_migrate:true root
+
+  let fsck_check_conf root =
+    Irmin_pack.Conf.init ~readonly:true ~fresh:false ~no_migrate:true
+      ~indexing_strategy:Irmin_pack.Indexing_strategy.minimal root
+
+  (* The first opening of a store with a lower layer moves all its data to a
+     volume of the lower layer: the suffix of its upper layer is then empty. *)
+  let migrate_to_lower () =
+    setup_test_env ();
+    let conf =
+      config ~readonly:false ~fresh:false
+        ~indexing_strategy:Irmin_pack.Indexing_strategy.minimal
+        ~lower_root:(Filename.concat root_v1 "lower")
+        root_v1
+    in
+    let* repo = S.Repo.v conf in
+    let+ () = S.Repo.close repo in
+    conf
+
+  (* [traverse_pack_file] must not read past the end of the empty suffix. It
+     does not traverse the volumes of the lower layer: [`Check_index] warns
+     about it and reports a partial check, also with the configuration of
+     [irmin-fsck], which has no [lower_root]. *)
+  let test_traverse_with_lower () =
+    let* conf = migrate_to_lower () in
+    let check name conf =
+      let warnings, final = check_index name conf in
+      Alcotest.(check int)
+        (name ^ ": one warning about the lower layer")
+        1 warnings;
+      Alcotest.(check bool)
+        (name ^ ": partial check reported")
+        true
+        (contains ~sub:"Partial check" final
+        && not (contains ~sub:"Success" final))
+    in
+    check "irmin-fsck configuration" (fsck_check_conf root_v1);
+    check "configuration with lower_root" conf;
+    let* repo = S.Repo.v conf in
+    check_repo repo archive >>= fun () -> S.Repo.close repo
+
+  let index_bindings root =
+    let index =
+      Index.v_exn ~fresh:false ~readonly:true ~log_size:500_000 root
+    in
+    let bindings = ref [] in
+    Index.iter
+      (fun k (off, len, kind) ->
+        let binding =
+          Fmt.str "%a %a %d %a" (Irmin.Type.pp S.Hash.t) k Int63.pp off len
+            Irmin_pack.Pack_value.Kind.pp kind
+        in
+        bindings := binding :: !bindings)
+      index;
+    Index.close_exn index;
+    List.sort String.compare !bindings
+
+  (* The modes that write the index refuse a store with lower volumes, before
+     they touch the index: an in-place reconstruction would drop the entries
+     of the lower layer. *)
+  let test_refuse_with_lower () =
+    let* conf = migrate_to_lower () in
+    let before = index_bindings root_v1 in
+    Alcotest.(check bool) "index not empty" true (before <> []);
+    let check_refused name mode conf =
+      match S.test_traverse_pack_file mode conf with
+      | () -> Alcotest.failf "%s: expected a refusal" name
+      | exception Failure msg ->
+          Alcotest.(check bool)
+            (name ^ ": error about the lower layer")
+            true (about_lower_layer msg)
+    in
+    check_refused "reconstruct-index" (`Reconstruct_index `In_place)
+      (fsck_reconstruct_conf root_v1);
+    let output = Filename.concat tmp "reconstructed_index" in
+    check_refused "reconstruct-index with an output"
+      (`Reconstruct_index (`Output output))
+      (fsck_reconstruct_conf root_v1);
+    Alcotest.(check bool) "no output index" false (Sys.file_exists output);
+    check_refused "integrity-check-index --auto-repair" `Check_and_fix_index
+      (fsck_check_conf root_v1);
+    Alcotest.(check (list string))
+      "index unchanged" before (index_bindings root_v1);
+    let* repo = S.Repo.v conf in
+    let* () = check_repo repo archive in
+    (* The commits that live in the lower layer are found by hash through the
+       index. *)
+    let* bar = S.Branch.get repo "bar" in
+    let* found = S.Commit.of_hash repo (S.Commit.hash bar) in
+    Alcotest.(check bool) "commit found by hash" true (Option.is_some found);
+    S.Repo.close repo
+
+  (* No warning and an unqualified success on a store without lower volumes. *)
+  let test_traverse_without_volumes () =
+    setup_test_env ();
+    (* Open the store in RW to migrate it to V3. *)
+    let* repo = S.Repo.v (config ~readonly:false ~fresh:false root_v1) in
+    let+ () = S.Repo.close repo in
+    let warnings, final =
+      check_index "irmin-fsck configuration" (fsck_check_conf root_v1)
+    in
+    Alcotest.(check int) "no warning about the lower layer" 0 warnings;
+    Alcotest.(check bool)
+      "success reported" true
+      (contains ~sub:"Success" final && not (about_lower_layer final))
+
+  (* An in-place reconstruction still repairs a corrupted index: the number of
+     lower volumes is read before the index is opened. *)
+  let test_reconstruct_corrupted_index () =
+    setup_test_env ();
+    let conf = config ~readonly:false ~fresh:false root_v1 in
+    (* Open the store in RW to migrate it to V3. *)
+    let* repo = S.Repo.v conf in
+    let* () = S.Repo.close repo in
+    let log = Filename.concat (Filename.concat root_v1 "index") "log" in
+    (* Overwrite the version in the header of the log of the index. *)
+    Out_channel.with_open_gen [ Open_wronly; Open_binary ] 0 log (fun oc ->
+        Out_channel.seek oc 8L;
+        Out_channel.output_string oc "garbage!");
+    S.test_traverse_pack_file (`Reconstruct_index `In_place)
+      (fsck_reconstruct_conf root_v1);
+    let* repo = S.Repo.v conf in
+    let* () = check_repo repo archive in
+    let* bar = S.Branch.get repo "bar" in
+    let* found = S.Commit.of_hash repo (S.Commit.hash bar) in
+    Alcotest.(check bool) "commit found by hash" true (Option.is_some found);
     S.Repo.close repo
 end
 
@@ -338,6 +522,14 @@ let tests =
   [
     Alcotest_lwt.test_case "Test index reconstruction" `Quick (fun _switch ->
         Test_reconstruct.test_reconstruct);
+    Alcotest_lwt.test_case "Test traversal of a store with a lower layer" `Quick
+      (fun _switch -> Test_reconstruct.test_traverse_with_lower);
+    Alcotest_lwt.test_case "Test index rewrite refused with lower volumes"
+      `Quick (fun _switch -> Test_reconstruct.test_refuse_with_lower);
+    Alcotest_lwt.test_case "Test traversal of a store without lower volumes"
+      `Quick (fun _switch -> Test_reconstruct.test_traverse_without_volumes);
+    Alcotest_lwt.test_case "Test in-place reconstruction of a corrupted index"
+      `Quick (fun _switch -> Test_reconstruct.test_reconstruct_corrupted_index);
     Alcotest_lwt.test_case "Test gc not allowed" `Quick (fun _switch ->
         Test_reconstruct.test_gc_allowed);
     Alcotest_lwt.test_case "Test integrity check" `Quick (fun _switch ->
