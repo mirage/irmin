@@ -22,9 +22,10 @@ let src = Logs.Src.create "tests.integrity_checks" ~doc:"Test integrity checks"
 module Log = (val Logs.src_log src : Logs.LOG)
 
 let config ?(readonly = false) ?(fresh = true)
-    ?(indexing_strategy = Irmin_pack.Indexing_strategy.always) root =
+    ?(indexing_strategy = Irmin_pack.Indexing_strategy.always) ?lower_root root
+    =
   Irmin_pack.config ~readonly ~index_log_size:1000 ~indexing_strategy ~fresh
-    root
+    ~lower_root root
 
 let archive =
   [
@@ -170,6 +171,31 @@ module Test_reconstruct = struct
     let allowed = S.Gc.is_allowed repo in
     Alcotest.(check bool)
       "deleting gc not allowed on stores with V1 objects" allowed false;
+    S.Repo.close repo
+
+  (* The first opening of a store with a lower layer moves all its data to
+     the lower layer: the suffix of its upper layer is then empty, and
+     [traverse_pack_file] must not read past its end. With a lower layer, it
+     walks the store as a V3 one, and warns that the volumes of the lower
+     layer are not traversed. *)
+  let test_traverse_with_lower ~fs () =
+    setup_test_env ~fs ();
+    Eio.Switch.run @@ fun sw ->
+    let root = root_v1 ~fs in
+    let conf =
+      config ~sw ~fs ~readonly:false ~fresh:false
+        ~indexing_strategy:Irmin_pack.Indexing_strategy.minimal
+        ~lower_root:Eio.Path.(root / "lower")
+        root
+    in
+    let repo = S.Repo.v conf in
+    S.Repo.close repo;
+    let warnings = Logs.warn_count () in
+    S.test_traverse_pack_file `Check_index conf;
+    Alcotest.(check int)
+      "warning about the lower layer" (warnings + 1) (Logs.warn_count ());
+    let repo = S.Repo.v conf in
+    check_repo repo archive;
     S.Repo.close repo
 end
 
@@ -575,6 +601,8 @@ let tests ~fs ~domain_mgr =
       (Test_symlinks.test_write ~fs);
     Alcotest.test_case "Test index reconstruction" `Quick
       (Test_reconstruct.test_reconstruct ~fs);
+    Alcotest.test_case "Test traversal of a store with a lower layer" `Quick
+      (Test_reconstruct.test_traverse_with_lower ~fs);
     Alcotest.test_case "Test gc not allowed" `Quick
       (Test_reconstruct.test_gc_allowed ~fs);
     Alcotest.test_case "Test integrity check" `Quick

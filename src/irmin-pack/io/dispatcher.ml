@@ -139,13 +139,13 @@ module Make (Fm : File_manager.S) : S with module Fm = Fm = struct
 
   let read_bytes_exn t ~f ~off ~len = Seq.iter f (read_seq_exn t ~off ~len)
 
-  let next_valid_offset t ~off =
+  let rec next_valid_offset t ~off =
     let open Int63.Syntax in
     match dispatch_suffix t ~off with
     | Some soff when soff >= Suffix.end_soff (get_suffix t) -> None
     | Some _ -> Some off
     | None -> (
         match Sparse.next_valid_offset (get_prefix t) ~off with
-        | None -> Some (suffix_start_offset t)
+        | None -> next_valid_offset t ~off:(suffix_start_offset t)
         | some_off -> some_off)
 end
