@@ -21,6 +21,16 @@
     it, the `show` command of `irmin-tezos-explorer` only reports an error
     (@balat)
 
+## 3.12.0 (unreleased)
+
+### Fixed
+
+- **irmin-pack**
+  - `traverse_pack_file` (and `irmin-fsck`) failed with `Read_out_of_bounds`
+    on a store whose upper layer is empty, as after the first opening of a
+    store with a lower layer, which moves all its data to the lower layer. It
+    now warns that the volumes of the lower layer are not traversed (@balat)
+
 ## 3.11.0 (2025-06-19)
 
 ### Added
