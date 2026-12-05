@@ -82,8 +82,52 @@ let test_corrupted_control_file () =
   | _ -> Alcotest.fail "unexpected error");
   Lwt.return_unit
 
+module Upper_control =
+  Irmin_pack_unix.Control_file.Upper (Irmin_pack_unix.Io.Unix)
+
+module Volume_control =
+  Irmin_pack_unix.Control_file.Volume (Irmin_pack_unix.Io.Unix)
+
+(* Control files appeared with V3 and volumes with V5: a control file with an
+   older version is corrupted. *)
+let test_control_file_old_version () =
+  rm_dir root;
+  let path = Filename.concat root "store.control" in
+  let* repo = Store.Repo.v (config ~fresh:true root) in
+  let* () = Store.Repo.close repo in
+  let check_corrupted name = function
+    | Error (`Corrupted_control_file s) -> Alcotest.(check string) name path s
+    | Ok _ | Error _ -> Alcotest.failf "%s: not Corrupted_control_file" name
+  in
+  List.iter
+    (fun v ->
+      write_file path (Fmt.str "0000000%dxxxxxxxx" v);
+      check_corrupted (Fmt.str "upper V%d" v)
+        (Upper_control.read_raw_payload ~path))
+    [ 1; 2 ];
+  List.iter
+    (fun v ->
+      write_file path (Fmt.str "0000000%dxxxxxxxx" v);
+      check_corrupted (Fmt.str "volume V%d" v)
+        (Volume_control.read_raw_payload ~path))
+    [ 1; 2; 3; 4 ];
+  write_file path "00000001xxxxxxxx";
+  let+ error =
+    Lwt.catch
+      (fun () ->
+        let+ r = Store.Repo.v (config ~fresh:false root) in
+        Ok r)
+      (fun exn -> Lwt.return (Error exn))
+  in
+  match error with
+  | Error (Irmin_pack_unix.Errors.Pack_error (`Corrupted_control_file s)) ->
+      Alcotest.(check string) "open" path s
+  | _ -> Alcotest.fail "open: not Corrupted_control_file"
+
 let tests =
   [
     Alcotest_lwt.test_case "Corrupted control file" `Quick (fun _switch ->
         test_corrupted_control_file);
+    Alcotest_lwt.test_case "Control file of an old version" `Quick
+      (fun _switch -> test_control_file_old_version);
   ]
