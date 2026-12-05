@@ -172,11 +172,39 @@ let origin_of_string () =
       "https://bücher.example";
     ]
 
+(* [Server.serve ~stop] stops a websocket server too. *)
+let websocket_stop () =
+  let port = free_port () in
+  Lwt_eio.run_lwt @@ fun () ->
+  let open Lwt.Syntax in
+  let* server = Server.v ~uri:(websocket_uri port) (mem_config "Stop") in
+  let stop, set_stop = Lwt.wait () in
+  let serving = Server.serve ~stop server in
+  let addr = Unix.(ADDR_INET (inet_addr_loopback, port)) in
+  let rec listening tries =
+    Lwt.catch
+      (fun () -> Lwt_io.with_connection addr (fun _ -> Lwt.return_unit))
+      (function
+        | Unix.Unix_error (Unix.ECONNREFUSED, _, _) when tries > 0 ->
+            let* () = Lwt_unix.sleep 0.05 in
+            listening (tries - 1)
+        | exn -> Lwt.reraise exn)
+  in
+  let* () = listening 400 in
+  Lwt.wakeup_later set_stop ();
+  timeout (fun () -> serving)
+
 let misc client = [ ("ping", `Quick, ping client) ]
 let misc client = [ ("misc", misc client) ]
 
 let websocket_misc ~clock =
-  [ ("misc", [ ("websocket origin", `Quick, websocket_origin ~clock) ]) ]
+  [
+    ( "misc",
+      [
+        ("websocket origin", `Quick, websocket_origin ~clock);
+        ("websocket stop", `Quick, websocket_stop);
+      ] );
+  ]
 
 let unix_suite ~env () =
   Eio.Switch.run @@ fun sw ->

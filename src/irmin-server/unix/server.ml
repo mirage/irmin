@@ -386,9 +386,9 @@ module Make (Codec : Conn.Codec.S) (Store : Irmin.Generic_key.S) = struct
     in
     let server =
       if is_websocket t.uri then
-        Websocket_lwt_unix.establish_standard_server ~ctx:t.ctx ~mode:t.server
-          ~on_exn:on_websocket_exn ~check_request:(check_origin t)
-          (websocket_handler t)
+        Websocket_lwt_unix.establish_standard_server ?stop ~ctx:t.ctx
+          ~mode:t.server ~on_exn:on_websocket_exn
+          ~check_request:(check_origin t) (websocket_handler t)
       else
         Conduit_lwt_unix.serve ?stop ~ctx:t.ctx ~on_exn ~mode:t.server
           (fun _ ic oc -> callback t ic oc)
