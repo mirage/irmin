@@ -69,7 +69,9 @@ module Serde = struct
     let+ version =
       match Version.of_bin left with
       | None -> Error (`Unknown_major_pack_version left)
-      | Some (`V1 | `V2) -> assert false (* TODO: create specific error *)
+      | Some (`V1 | `V2) ->
+          (* Control files appeared with [V3]. *)
+          Error (`Corrupted_control_file ctx)
       | Some ((`V3 | `V4 | `V5) as x) -> Ok x
     in
     (version, right)
@@ -283,19 +285,16 @@ module Serde = struct
       let of_bin_string ctx s =
         let open Result_syntax in
         let* version, payload = extract_version_and_payload ctx s in
-        let route_version () =
-          match version with
-          | `V3 | `V4 -> assert false
-          | `V5 ->
-              Plv5.of_bin_string payload >>= fun payload ->
-              (match Plv5.is_checksum_valid payload with
-                | false -> Invalid (V5 payload)
-                | true -> Valid (V5 payload))
-              |> Result.ok
-        in
-        match route_version () with
-        | Ok _ as x -> x
-        | Error _ -> Error (`Corrupted_control_file ctx)
+        match version with
+        | `V3 | `V4 ->
+            (* Volumes appeared with [V5]. *)
+            Error (`Corrupted_control_file ctx)
+        | `V5 -> (
+            match Plv5.of_bin_string payload with
+            | Ok payload when Plv5.is_checksum_valid payload ->
+                Ok (Valid (V5 payload))
+            | Ok payload -> Ok (Invalid (V5 payload))
+            | Error _ -> Error (`Corrupted_control_file ctx))
     end
 
     module Payload = Data.Plv5

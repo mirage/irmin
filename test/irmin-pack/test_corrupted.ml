@@ -82,8 +82,52 @@ let test_corrupted_control_file ~fs () =
         "path is corrupted" s "./_build/test-corrupted/store.control"
   | _ -> Alcotest.fail "unexpected error"
 
+module Upper_control =
+  Irmin_pack_unix.Control_file.Upper (Irmin_pack_unix.Io.Unix)
+
+module Volume_control =
+  Irmin_pack_unix.Control_file.Volume (Irmin_pack_unix.Io.Unix)
+
+(* Control files appeared with V3 and volumes with V5: a control file with an
+   older version is corrupted. *)
+let test_control_file_old_version ~fs () =
+  Eio.Switch.run @@ fun sw ->
+  let root = root fs in
+  rm_dir root;
+  let path = Eio.Path.(root / "store.control") in
+  let native = Eio.Path.native_exn path in
+  let repo = Store.Repo.v (config ~sw ~fs ~fresh:true root) in
+  let () = Store.Repo.close repo in
+  let check_corrupted name = function
+    | Error (`Corrupted_control_file s) -> Alcotest.(check string) name native s
+    | Ok _ | Error _ -> Alcotest.failf "%s: not Corrupted_control_file" name
+  in
+  List.iter
+    (fun v ->
+      write_file path (Fmt.str "0000000%dxxxxxxxx" v);
+      check_corrupted (Fmt.str "upper V%d" v)
+        (Upper_control.read_raw_payload ~sw ~path))
+    [ 1; 2 ];
+  List.iter
+    (fun v ->
+      write_file path (Fmt.str "0000000%dxxxxxxxx" v);
+      check_corrupted (Fmt.str "volume V%d" v)
+        (Volume_control.read_raw_payload ~sw ~path))
+    [ 1; 2; 3; 4 ];
+  write_file path "00000001xxxxxxxx";
+  let error =
+    try Ok (Store.Repo.v (config ~sw ~fs ~fresh:false root) : Store.Repo.t)
+    with exn -> Error exn
+  in
+  match error with
+  | Error (Irmin_pack_unix.Errors.Pack_error (`Corrupted_control_file s)) ->
+      Alcotest.(check string) "open" native s
+  | _ -> Alcotest.fail "open: not Corrupted_control_file"
+
 let tests ~fs =
   [
     Alcotest.test_case "Corrupted control file" `Quick
       (test_corrupted_control_file ~fs);
+    Alcotest.test_case "Control file of an old version" `Quick
+      (test_control_file_old_version ~fs);
   ]

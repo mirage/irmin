@@ -21,6 +21,15 @@
     it, the `show` command of `irmin-tezos-explorer` only reports an error
     (@balat)
 
+## 3.12.0 (unreleased)
+
+### Fixed
+
+- **irmin-pack**
+  - Opening a store whose control file announces a version older than the
+    control files (or than the volumes, for a volume) fails with
+    `Corrupted_control_file`, instead of an assertion failure (#2455, @balat)
+
 ## 3.11.0 (2025-06-19)
 
 ### Added
