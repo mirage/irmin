@@ -19,6 +19,12 @@
     Most other clients do not send `Origin`; a client which sends it must have
     its origin in `allowed_origins`, or stop sending it (#2426, @balat)
 
+### Fixed
+
+- **irmin-server**
+  - `serve ~stop` also stops a server of the `ws` or `wss` scheme
+    (#2426, @balat)
+
 ## 3.11.0 (2025-06-19)
 
 ### Added

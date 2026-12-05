@@ -215,11 +215,31 @@ let origin_of_string () =
     ];
   Lwt.return_unit
 
+(* [Server.serve ~stop] stops a websocket server too. *)
+let websocket_stop () =
+  let port = free_port () in
+  let* server = Server.v ~uri:(websocket_uri port) (Irmin_mem.config ()) in
+  let stop, set_stop = Lwt.wait () in
+  let serving = Server.serve ~stop server in
+  let rec listening tries =
+    Lwt.catch
+      (fun () -> with_local_connection port (fun _ -> Lwt.return_unit))
+      (function
+        | Unix.Unix_error (Unix.ECONNREFUSED, _, _) when tries > 0 ->
+            let* () = Lwt_unix.sleep 0.05 in
+            listening (tries - 1)
+        | exn -> Lwt.reraise exn)
+  in
+  let* () = listening 400 in
+  Lwt.wakeup_later set_stop ();
+  timeout (fun () -> serving)
+
 let misc =
   [
     ("ping", `Quick, ping);
     ("websocket origin", `Quick, websocket_origin);
     ("origin of_string", `Quick, origin_of_string);
+    ("websocket stop", `Quick, websocket_stop);
   ]
 
 let misc = [ ("misc", misc) ]
