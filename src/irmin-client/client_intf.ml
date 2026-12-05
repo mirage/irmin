@@ -34,6 +34,9 @@ end
 
 module type S = sig
   include Irmin.Generic_key.S
+  (** Each watch has its own connection to the server. When this connection is
+      lost, the watch stops for good: its callback is not called any more, and
+      removing it only releases it. *)
 
   val connect :
     ?tls:bool ->
