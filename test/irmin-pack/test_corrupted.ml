@@ -124,10 +124,45 @@ let test_control_file_old_version () =
       Alcotest.(check string) "open" path s
   | _ -> Alcotest.fail "open: not Corrupted_control_file"
 
+(* A control file fits in a page: a larger one is not read. *)
+let test_control_file_too_large () =
+  rm_dir root;
+  let path = Filename.concat root "store.control" in
+  let* repo = Store.Repo.v (config ~fresh:true root) in
+  let* () = Store.Repo.close repo in
+  let contents = read_file path in
+  write_file path (contents ^ String.make (4097 - String.length contents) '\000');
+  let open_fds () =
+    match Sys.readdir "/proc/self/fd" with
+    | fds -> Some (Array.length fds)
+    | exception Sys_error _ -> None
+  in
+  let fds = open_fds () in
+  Index.Stats.reset_stats ();
+  (match Upper_control.read_raw_payload ~path with
+  | Error (`Corrupted_control_file s) -> Alcotest.(check string) "read" path s
+  | Ok _ | Error _ -> Alcotest.fail "read: not Corrupted_control_file");
+  (* The file is refused before it is read, and it is closed. *)
+  Alcotest.(check int) "bytes read" 0 (Index.Stats.get ()).bytes_read;
+  Alcotest.(check (option int)) "open files" fds (open_fds ());
+  let+ error =
+    Lwt.catch
+      (fun () ->
+        let+ r = Store.Repo.v (config ~fresh:false root) in
+        Ok r)
+      (fun exn -> Lwt.return (Error exn))
+  in
+  match error with
+  | Error (Irmin_pack_unix.Errors.Pack_error (`Corrupted_control_file s)) ->
+      Alcotest.(check string) "open" path s
+  | _ -> Alcotest.fail "open: not Corrupted_control_file"
+
 let tests =
   [
     Alcotest_lwt.test_case "Corrupted control file" `Quick (fun _switch ->
         test_corrupted_control_file);
     Alcotest_lwt.test_case "Control file of an old version" `Quick
       (fun _switch -> test_control_file_old_version);
+    Alcotest_lwt.test_case "Control file larger than a page" `Quick
+      (fun _switch -> test_control_file_too_large);
   ]
