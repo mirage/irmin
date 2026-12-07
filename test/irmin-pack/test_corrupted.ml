@@ -15,6 +15,9 @@
  *)
 
 open! Import
+
+(* The statistics of the index library, before [Common.Index] hides it. *)
+module Index_stats = Index.Stats
 open Common
 
 let root fs = Eio.Path.(fs / "_build" / "test-corrupted")
@@ -124,10 +127,45 @@ let test_control_file_old_version ~fs () =
       Alcotest.(check string) "open" native s
   | _ -> Alcotest.fail "open: not Corrupted_control_file"
 
+(* A control file fits in a page: a larger one is not read. *)
+let test_control_file_too_large ~fs () =
+  Eio.Switch.run @@ fun sw ->
+  let root = root fs in
+  rm_dir root;
+  let path = Eio.Path.(root / "store.control") in
+  let native = Eio.Path.native_exn path in
+  let repo = Store.Repo.v (config ~sw ~fs ~fresh:true root) in
+  let () = Store.Repo.close repo in
+  let contents = read_file path in
+  write_file path (contents ^ String.make (4097 - String.length contents) '\000');
+  let open_fds () =
+    match Sys.readdir "/proc/self/fd" with
+    | fds -> Some (Array.length fds)
+    | exception Sys_error _ -> None
+  in
+  let fds = open_fds () in
+  Index_stats.reset_stats ();
+  (match Upper_control.read_raw_payload ~sw ~path with
+  | Error (`Corrupted_control_file s) -> Alcotest.(check string) "read" native s
+  | Ok _ | Error _ -> Alcotest.fail "read: not Corrupted_control_file");
+  (* The file is refused before it is read, and it is closed. *)
+  Alcotest.(check int) "bytes read" 0 (Index_stats.get ()).bytes_read;
+  Alcotest.(check (option int)) "open files" fds (open_fds ());
+  let error =
+    try Ok (Store.Repo.v (config ~sw ~fs ~fresh:false root) : Store.Repo.t)
+    with exn -> Error exn
+  in
+  match error with
+  | Error (Irmin_pack_unix.Errors.Pack_error (`Corrupted_control_file s)) ->
+      Alcotest.(check string) "open" native s
+  | _ -> Alcotest.fail "open: not Corrupted_control_file"
+
 let tests ~fs =
   [
     Alcotest.test_case "Corrupted control file" `Quick
       (test_corrupted_control_file ~fs);
     Alcotest.test_case "Control file of an old version" `Quick
       (test_control_file_old_version ~fs);
+    Alcotest.test_case "Control file larger than a page" `Quick
+      (test_control_file_too_large ~fs);
   ]

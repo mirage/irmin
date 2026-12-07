@@ -29,6 +29,9 @@
   - Opening a store whose control file announces a version older than the
     control files (or than the volumes, for a volume) fails with
     `Corrupted_control_file`, instead of an assertion failure (#2455, @balat)
+  - A control file larger than a page is refused with
+    `Corrupted_control_file` before it is read: it was read whole, whatever
+    its size (#2455, @balat)
 
 ## 3.11.0 (2025-06-19)
 
