@@ -11,6 +11,9 @@
     store, an index reconstructed in place, or a copy replaces them instead
     of writing to their targets. File system errors when creating or opening
     files are returned as `Io_misc` errors (#2419, @balat)
+  - The `with_handler` of the inodes also applies to the ones decoded with
+    `Irmin.Type`, which can then read their children from a store
+    (#2434, @balat)
 - **irmin-fs**
   - A file that exists but cannot be read (permission denied, loop of
     symbolic links) raises an error instead of being taken for an absent
@@ -20,6 +23,13 @@
   - `notty` is now optional, as it does not support OCaml 5.4 yet. Without
     it, the `show` command of `irmin-tezos-explorer` only reports an error
     (@balat)
+
+### Fixed
+
+- **irmin-server**
+  - Refuse the `unsafe_add` commands whose hash is not the hash of the value.
+    A client could store a value under the hash of another object, which then
+    became unreadable (#2434, @balat)
 
 ## 3.11.0 (2025-06-19)
 
