@@ -56,6 +56,7 @@ module Make (Args : Args) = struct
       fm : Fm.t;
       dispatcher : Dispatcher.t;
       log_size : int;
+      max_entry_length : int;
       inode_pack : read Inode_pack.t;
       contents_pack : read Contents_pack.t;
     }
@@ -67,12 +68,18 @@ module Make (Args : Args) = struct
       let fm = Fm.open_ro config |> Fm.Errs.raise_if_error in
       let dispatcher = Dispatcher.v fm |> Fm.Errs.raise_if_error in
       let log_size = Conf.index_log_size config in
-      { fm; dispatcher; log_size; inode_pack; contents_pack }
+      let max_entry_length = Conf.max_entry_length config in
+      { fm; dispatcher; log_size; max_entry_length; inode_pack; contents_pack }
 
     let close t = Fm.close t.fm
 
+    let corrupted fmt =
+      Fmt.kstr (fun msg -> raise (Pack_store.Corrupted_store msg)) fmt
+
     let key_of_hash hash t =
-      Inode_pack.index_direct_with_kind t hash |> Option.get
+      match Inode_pack.index_direct_with_kind t hash with
+      | Some entry -> entry
+      | None -> corrupted "The hash %a is not in the index." pp_hash hash
 
     let length_of_hash hash t =
       let key, _ = key_of_hash hash t in
@@ -99,6 +106,17 @@ module Make (Args : Args) = struct
 
     (* Get the childrens offsets and then read their keys at that offset. *)
     let decode_children_offsets ~off ~len t =
+      (* [len] comes from the header of the entry or from the index: it is
+         checked before anything is allocated. *)
+      if
+        len < Inode_pack.Entry_prefix.min_length
+        || len > t.max_entry_length
+        || Int63.Syntax.(
+             off < Int63.zero
+             || Int63.of_int len > Dispatcher.end_offset t.dispatcher - off)
+      then
+        corrupted "Invalid length %d of the entry at offset %a." len Int63.pp
+          off;
       let buf = Bytes.create len in
       let _ = Dispatcher.read_exn t.dispatcher ~off ~len buf in
       let entry_of_offset offset =
@@ -109,6 +127,7 @@ module Make (Args : Args) = struct
       (* Bytes.unsafe_to_string usage: buf is created locally, uniquely owned; we assume
          Dispatcher.read_exn returns unique ownership; then call to Bytes.unsafe_to_string
          gives up unique ownership of buf. This is safe. *)
+      Pack_store.with_decoding_errors "inode" ~off @@ fun () ->
       Inode.Raw.decode_children_offsets ~entry_of_offset ~entry_of_hash
         (Bytes.unsafe_to_string buf) (* safe: see comment above *)
         (ref 0)
@@ -171,11 +190,12 @@ module Make (Args : Args) = struct
                       [%log.debug
                         "iter inode snapshot: %a" pp_snapshot snapshot_inode];
                       f_inodes snapshot_inode)
-              | Commit_v1 | Commit_v2 ->
-                  (* The traversal starts with a node, it never iters over
-                     commits. *)
-                  assert false
-              | Dangling_parent_commit -> assert false)
+              | (Commit_v1 | Commit_v2 | Dangling_parent_commit) as kind ->
+                  (* The traversal starts with a node, and the children of a
+                     node are nodes or contents. *)
+                  corrupted
+                    "Unexpected kind %a of the entry at offset %a in a tree."
+                    pp_kind kind Int63.pp offset)
       in
       (* In case the root node of a tree is indexed, we need to convert it to a
          direct key first. *)
