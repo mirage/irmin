@@ -415,6 +415,35 @@ module Pack = struct
     Context.close_pack t;
     Context.close_pack t'
 
+  let test_entry_too_long ~fs () =
+    Eio.Switch.run @@ fun sw ->
+    let t = Context.get_rw_pack ~sw ~fs in
+    let append x = Pack.unsafe_add t.pack (sha1_contents x) x in
+    let append_with_max_length ~max_length x =
+      Pack.unsafe_append_with_max_length ~max_length ~ensure_unique:true
+        ~overcommit:false t.pack (sha1_contents x) x
+    in
+    let k1 = append "foo" in
+    let x2 = String.make 200 'a' in
+    (match append_with_max_length ~max_length:100 x2 with
+    | _ -> Alcotest.fail "An entry longer than the limit was written"
+    | exception Invalid_argument _ -> ());
+    let k2 = append x2 in
+    (* Nothing was written by the refused append. *)
+    Alcotest.(check int63)
+      "offset after the refused entry"
+      Int63.(
+        add (Pack.get_offset t.pack k1) (of_int (Pack.get_length t.pack k1)))
+      (Pack.get_offset t.pack k2);
+    (* An entry as long as the limit is written. *)
+    let x3 = String.make 200 'b' in
+    let k3 =
+      append_with_max_length ~max_length:(Pack.get_length t.pack k2) x3
+    in
+    Alcotest.(check (option string)) "x2" (Some x2) (Pack.find t.pack k2);
+    Alcotest.(check (option string)) "x3" (Some x3) (Pack.find t.pack k3);
+    Context.close_pack t
+
   let tests ~fs =
     [
       Alcotest.test_case "pack" `Quick (test_pack ~fs);
@@ -425,6 +454,7 @@ module Pack = struct
         (readonly_reload_index_flush ~fs);
       Alcotest.test_case "readonly find, index flush" `Quick
         (readonly_find_index_flush ~fs);
+      Alcotest.test_case "entry too long" `Quick (test_entry_too_long ~fs);
     ]
 end
 
