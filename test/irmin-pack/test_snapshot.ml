@@ -297,6 +297,37 @@ let test_export_import_reexport () =
   Alcotest.(check (option string)) "find blob" (Some "x") got;
   S.Repo.close repo_export
 
+(* The length of the root node comes from its key: it is checked before
+   anything is allocated. *)
+let test_entry_length () =
+  rm_dir root_export;
+  let* repo = S.Repo.v (config ~indexing_strategy root_export) in
+  let* tree = tree2 () in
+  let* commit = S.Commit.v repo ~parents:[] ~info tree in
+  let offset, hash =
+    match S.Tree.key (S.Commit.tree commit) with
+    | Some (`Node key) -> (
+        match Irmin_pack_unix.Pack_key.inspect key with
+        | Direct { offset; hash; _ } -> (offset, hash)
+        | Indexed _ -> Alcotest.fail "not a direct key")
+    | Some (`Contents _) | None -> Alcotest.fail "no node key"
+  in
+  let check msg length =
+    let key = Irmin_pack_unix.Pack_key.v_direct ~offset ~length hash in
+    Lwt.try_bind
+      (fun () ->
+        S.Snapshot.export repo (fun _ -> Lwt.return_unit) ~root_key:(`Node key))
+      (fun _ -> Alcotest.failf "%s: no exception" msg)
+      (function
+        | Irmin_pack_unix.Pack_store.Corrupted_store _ -> Lwt.return_unit
+        | exn ->
+            Alcotest.failf "%s: unexpected exception %s" msg
+              (Printexc.to_string exn))
+  in
+  let* () = check "length longer than 1 GB" max_int in
+  let* () = check "length after the end" 10_000_000 in
+  S.Repo.close repo
+
 let tests =
   let tc name f = Alcotest_lwt.test_case name `Quick (fun _switch () -> f ()) in
   [
@@ -308,4 +339,5 @@ let tests =
     tc "gced store, on disk" test_gced_store_on_disk;
     tc "import old snapshot, export gc based snapshot "
       test_export_import_reexport;
+    tc "entry length" test_entry_length;
   ]
