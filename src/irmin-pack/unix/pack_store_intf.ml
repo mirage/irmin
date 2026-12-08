@@ -19,6 +19,10 @@ open! Import
 (** A [Pack_store.S] is a closeable, persistent implementation of {!Indexable.S}
     that uses an append-only file of variable-length data blocks.
 
+    Writing an entry longer than 1 GB, with [add], [unsafe_add] or
+    [unsafe_append], raises [Invalid_argument]. Nothing is written to the pack
+    file in that case.
+
     Certain values in the data file are indexed by hash via a {!Pack_index.S}
     implementation, but not all of them need be. *)
 module type S = sig
@@ -81,6 +85,18 @@ module type S = sig
 
   val get_length : 'a t -> key -> int
   (** Returns the length of the object associated with the key. *)
+
+  val unsafe_append_with_max_length :
+    max_length:int ->
+    ensure_unique:bool ->
+    overcommit:bool ->
+    'a t ->
+    hash ->
+    value ->
+    key
+  (** [unsafe_append_with_max_length ~max_length] is [unsafe_append] with
+      [max_length] as the largest length of an entry, instead of 1 GB. Exposed
+      for testing. *)
 end
 
 module type Sigs = sig

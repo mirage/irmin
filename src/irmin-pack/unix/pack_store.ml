@@ -495,7 +495,8 @@ struct
     in
     Lwt.try_bind (fun () -> f (cast t)) on_success on_fail
 
-  let unsafe_append ~ensure_unique ~overcommit t hash v =
+  let unsafe_append_with_max_length ~max_length ~ensure_unique ~overcommit t
+      hash v =
     let kind = Val.kind v in
     let use_index =
       (* the index is required for non-minimal indexing strategies and
@@ -523,11 +524,19 @@ struct
       let dict = Dict.index t.dict in
       let off = Dispatcher.end_offset t.dispatcher in
 
-      let append = Suffix.append_exn (Fm.suffix t.fm) in
-      Val.encode_bin ~offset_of_key ~dict hash v append;
-
-      let open Int63.Syntax in
-      let len = Int63.to_int (Dispatcher.end_offset t.dispatcher - off) in
+      (* The entry is encoded before being written, to refuse it when it is too
+         long: nothing is written to the pack file in that case. *)
+      let entry =
+        let buf = Buffer.create 256 in
+        Val.encode_bin ~offset_of_key ~dict hash v (Buffer.add_string buf);
+        Buffer.contents buf
+      in
+      let len = String.length entry in
+      if len > max_length then
+        Fmt.invalid_arg
+          "Cannot write the entry of %a: its length %d is longer than %d bytes."
+          pp_hash hash len max_length;
+      Suffix.append_exn (Fm.suffix t.fm) entry;
       let key = Pack_key.v_direct ~offset:off ~length:len hash in
       let () =
         let should_index = t.indexing_strategy ~value_length:len kind in
@@ -544,6 +553,10 @@ struct
     | true ->
         let key = Pack_key.v_indexed hash in
         if unsafe_mem t key then key else unguarded_append ()
+
+  let unsafe_append ~ensure_unique ~overcommit t hash v =
+    unsafe_append_with_max_length ~max_length:max_entry_length ~ensure_unique
+      ~overcommit t hash v
 
   let unsafe_add t hash v =
     unsafe_append ~ensure_unique:true ~overcommit:false t hash v |> Lwt.return
@@ -598,4 +611,8 @@ struct
 
   let get_offset t key = Inner.get_offset (get_if_open_exn t) key
   let get_length t key = Inner.get_length (get_if_open_exn t) key
+
+  let unsafe_append_with_max_length ~max_length ~ensure_unique ~overcommit t =
+    Inner.unsafe_append_with_max_length ~max_length ~ensure_unique ~overcommit
+      (get_if_open_exn t)
 end
