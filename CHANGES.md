@@ -1,3 +1,16 @@
+## Unreleased
+
+### Fixed
+
+- **irmin-pack**
+  - Opening a store fails with `Corrupted_mapping_file` when the size of the
+    mapping file given by the control file is larger than the file or is not
+    a multiple of the size of an entry. The mapping is read by sectors when
+    they are needed: the memory used grows with the part of the mapping
+    which is read, not with the size given by the control file. Reading
+    through an entry of the mapping which is not valid fails with the same
+    error (#2452, @balat)
+
 ## 3.11.0 (2025-06-19)
 
 ### Added
