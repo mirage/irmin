@@ -1,3 +1,24 @@
+## Unreleased
+
+### Added
+
+- **irmin-pack**
+  - Add `Pack_value.Kind.of_magic`, and expose `Pack_store.Corrupted_store`
+    (@balat)
+
+### Fixed
+
+- **irmin-pack**
+  - Raise `Pack_store.Corrupted_store` when an entry of the pack file has an
+    unknown kind, the kind of another store, or an unknown entry of the
+    dictionary, instead of `Failure`, `Assert_failure` or an anonymous
+    exception. Check the length of an entry before allocating its buffer: a
+    length longer than 64 KiB must match the header of the entry. Entries
+    longer than 1 GB can no longer be written or read: writing one raises
+    `Invalid_argument`, before anything is written to the pack file. A lookup in the index raises
+    ``Pack_error (`Index_failure _)``, instead of `Failure`, when the entry
+    cannot be decoded (#2448, @balat)
+
 ## 3.11.0 (2025-06-19)
 
 ### Added

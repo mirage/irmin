@@ -56,7 +56,11 @@ module type S = sig
   val close : t -> (unit, [> write_error ]) result
   val close_exn : t -> unit
   val flush : t -> with_fsync:bool -> (unit, [> write_error ]) result
+
   val find : t -> key -> value option
+  (** [find t k] is the value of [k] in [t]. It raises [Errors.Pack_error] with
+      [`Index_failure] when the entry of [k] cannot be decoded. *)
+
   val add : ?overcommit:bool -> t -> key -> value -> unit
   val merge : t -> unit
   val mem : t -> key -> bool
