@@ -21,6 +21,17 @@
     it, the `show` command of `irmin-tezos-explorer` only reports an error
     (@balat)
 
+## 3.12.0 (unreleased)
+
+### Fixed
+
+- **irmin-pack**
+  - `traverse_pack_file`, used by `irmin-fsck`, checks the kind and the length
+    of each entry before using them. A corrupted file no longer makes it
+    allocate a buffer of any length, loop, skip entries or fail with an
+    unrelated exception: it stops with a "Corrupted data file?" error.
+    Entries of more than 1 GB are refused (#2451, @balat)
+
 ## 3.11.0 (2025-06-19)
 
 ### Added
