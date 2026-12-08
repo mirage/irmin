@@ -249,9 +249,14 @@ module Unix = struct
           let file = get_file_as_ro t.file in
           Util.really_read file off len buf;
           Index.Stats.add_read len
-        with exn ->
-          Printexc.print_backtrace stderr;
-          raise exn)
+        with
+        | End_of_file ->
+            (* [Eio.File.pread_exact] raises it when the file ends before
+               [off + len]. *)
+            raise (Errors.Pack_error `Read_out_of_bounds)
+        | exn ->
+            Printexc.print_backtrace stderr;
+            raise exn)
 
   let read_to_string t ~off ~len =
     let buf = Bytes.create len in
@@ -293,6 +298,7 @@ module Unix = struct
     match t.closed with
     | true -> Error `Closed
     | false -> (
+        catch_eio @@ fun () ->
         try
           let file = get_file_as_ro t.file in
           Ok Eio.File.(stat file).size

@@ -32,34 +32,39 @@ module type S = sig
   (** [open_ro ~mapping_size ~mapping ~data] returns a new read-only view of the
       sparse file, represented on disk by two files named [mapping] and [data].
       The mapping file is expected to have size at least [mapping_size] (and the
-      rest is ignored if the file is larger). *)
+      rest is ignored if the file is larger). It fails with
+      [Corrupted_mapping_file] when [mapping_size] is negative, is not a
+      multiple of the size of an entry, or is larger than the file. *)
 
   val close : t -> (unit, [> Io.close_error ]) result
   (** Close the underlying files. *)
 
   val read_exn : t -> off:int63 -> len:int -> bytes -> unit
   (** [read_exn t ~off ~len buffer] writes into [buffer] the bytes from [off] to
-      [off+len]. *)
+      [off+len]. It raises [Pack_error (`Corrupted_mapping_file _)] when the
+      entry of the mapping found for [off] is not valid. *)
 
   val read_range_exn :
     t -> off:int63 -> min_len:int -> max_len:int -> bytes -> int
   (** Same as [read_exn], the amount read is [max_len] if possible or at least
       [min_len] if reading more would step over a hole in the sparse file.
 
-      Returns the actually read length. *)
+      Returns the actually read length. It raises as [read_exn]. *)
 
   val next_valid_offset : t -> off:int63 -> int63 option
   (** [next_valid_offset t ~off] returns [Some off'] such that [off'] is the
       smallest readable offset larger or equal to [off]. This enables jumping
-      over a sparse hole to the next compact range of data. *)
+      over a sparse hole to the next compact range of data. It raises
+      [Pack_error (`Corrupted_mapping_file _)] when an entry of the mapping it
+      reads is not valid. *)
 
   val iter : t -> (off:int63 -> len:int -> unit) -> (unit, Errs.t) result
   (** [iter t f] calls [f] on each [(off,len)] pair in [mapping]. Only used for
       testing and debugging.
 
-      It is guaranteed for the offsets to be iterated in monotonic order.
-
-      It is guaranteed that entries don't overlap.
+      When the mapping file was written by irmin-pack, the offsets are iterated
+      in monotonic order and the entries don't overlap. [iter] does not check
+      it: on a forged mapping, neither is guaranteed.
 
       The exceptions raised by [f] are caught and returned (as long as they are
       known by [Errs]). *)
