@@ -5,6 +5,8 @@
 - **irmin-pack**
   - Add `Pack_value.Kind.of_magic`, and expose `Pack_store.Corrupted_store`
     (#2448, @balat)
+  - Expose `Pack_store.with_decoding_errors`, and `Entry_prefix.min_length` in
+    `Pack_store.S` (#2448, @balat)
 
 ### Changed
 
@@ -33,6 +35,11 @@
     (#2448, @balat)
   - The integrity check counts the corrupted entries, instead of stopping
     with an exception (#2448, @balat)
+  - Snapshot export checks the length of an inode before allocating it. It
+    raises `Pack_store.Corrupted_store` when an inode cannot be decoded, when
+    a child is neither a node nor contents, or when a hash is not in the
+    index, instead of `Invalid_argument`, `Failure` or `Assert_failure`
+    (#2448, @balat)
 
 ## 3.11.0 (2025-06-19)
 

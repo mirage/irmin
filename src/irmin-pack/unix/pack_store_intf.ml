@@ -96,6 +96,12 @@ module type Sigs = sig
 
   exception Dangling_hash
 
+  val with_decoding_errors : string -> off:int63 -> (unit -> 'a) -> 'a
+  (** [with_decoding_errors what ~off f] is [f ()], where the [Failure] and
+      [Invalid_argument] exceptions raised by the decoders of irmin-pack on
+      invalid bytes are turned into [Corrupted_store]. [what] and [off] describe
+      the entry in the message. *)
+
   module type S = S
 
   module Make
