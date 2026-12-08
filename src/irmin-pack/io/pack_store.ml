@@ -24,6 +24,26 @@ exception Dangling_hash
 let invalid_read fmt = Fmt.kstr (fun s -> raise (Invalid_read s)) fmt
 let corrupted_store fmt = Fmt.kstr (fun s -> raise (Corrupted_store s)) fmt
 
+let () =
+  Printexc.register_printer (function
+    | Corrupted_store msg -> Some ("Corrupted_store: " ^ msg)
+    | _ -> None)
+
+(* The kind of an entry, from its magic char. *)
+let kind_of_magic c =
+  match Pack_value.Kind.of_magic c with
+  | Some kind -> kind
+  | None -> corrupted_store "Unknown kind of pack entry %C." c
+
+(* Decoding bytes which are not a valid entry of the right kind fails with
+   [Failure] or [Invalid_argument], for the decoders of irmin-pack. A codec of
+   contents may raise other exceptions, which are not caught. *)
+let with_decoding_errors what ~off f =
+  try f ()
+  with Failure msg | Invalid_argument msg ->
+    corrupted_store "Cannot decode the %s at offset %a: %s." what Int63.pp off
+      msg
+
 module Table (K : Irmin.Hash.S) = struct
   module K = struct
     include K
@@ -156,7 +176,9 @@ struct
   end
 
   let read_and_decode_entry_prefix ~off ?volume_identifier dispatcher =
-    let buf = Bytes.create Entry_prefix.max_length in
+    (* A short read leaves the end of the buffer as it is: it must not be
+       random bytes. *)
+    let buf = Bytes.make Entry_prefix.max_length '\000' in
     let _len, _volume =
       try
         (* We may read fewer then [Entry_prefix.max_length] bytes when reading the
@@ -179,8 +201,9 @@ struct
          (buffer is read, but not mutated). This is safe. *)
       decode_bin_hash (Bytes.unsafe_to_string buf) (ref 0)
     in
-    let kind = Pack_value.Kind.of_magic_exn (Bytes.get buf Hash.hash_size) in
+    let kind = kind_of_magic (Bytes.get buf Hash.hash_size) in
     let size_of_value_and_length_header =
+      with_decoding_errors "entry header" ~off @@ fun () ->
       match Val.length_header kind with
       | None -> None
       | Some `Varint ->
@@ -202,7 +225,7 @@ struct
   (* This function assumes magic is written at hash_size + 1 for every
      object. *)
   let gced t buf =
-    let kind = Pack_value.Kind.of_magic_exn (Bytes.get buf Hash.hash_size) in
+    let kind = kind_of_magic (Bytes.get buf Hash.hash_size) in
     match (kind, Fm.gc_behaviour t.fm) with
     | kind, `Delete -> kind = Pack_value.Kind.Dangling_parent_commit
     | _, `Archive -> false
@@ -305,8 +328,37 @@ struct
     in
     key
 
+  (* A long length is also compared with the header of the entry, when there
+     is one. This is only a consistency check, since both come from the files:
+     the allocation is bounded by [max_entry_length]. The extra read is small
+     compared to the entry. *)
+  let max_unchecked_length = 65536
+
+  let check_entry_length t ~off ?volume_identifier len =
+    let prefix =
+      read_and_decode_entry_prefix ~off ?volume_identifier t.dispatcher
+    in
+    match Entry_prefix.total_entry_length prefix with
+    | Some length when length <> len ->
+        corrupted_store
+          "The entry at offset %a has a length of %d bytes, not %d." Int63.pp
+          off length len
+    | Some _ | None -> ()
+
   let find_in_pack_file ~key_of_offset t key =
     let off, len, volume_identifier = get_location t key in
+    (* [len] comes from the index or from the header of the entry: it is
+       checked before anything is allocated. *)
+    if len < Entry_prefix.min_length || len > max_entry_length then
+      corrupted_store "Invalid length %d of the entry at offset %a." len
+        Int63.pp off;
+    if
+      Int63.Syntax.(
+        off < Int63.zero
+        || Int63.of_int len > Dispatcher.end_offset t.dispatcher - off)
+    then raise (Errors.Pack_error `Read_out_of_bounds);
+    if len > max_unchecked_length then
+      check_entry_length t ~off ?volume_identifier len;
     let buf = Bytes.create len in
     let volume_identifier =
       Dispatcher.read_exn t.dispatcher ~off ~len ?volume_identifier buf
@@ -322,6 +374,7 @@ struct
            creation, we assume Dispatcher.read_if_not_gced returns unique
            ownership; we give up unique ownership in call to
            [Bytes.unsafe_to_string]. This is safe. *)
+        with_decoding_errors "entry" ~off @@ fun () ->
         Val.decode_bin ~key_of_offset ~key_of_hash ~dict
           (Bytes.unsafe_to_string buf)
           (ref 0)
@@ -445,7 +498,8 @@ struct
     in
     match f (cast t) with v -> on_success v | exception exn -> on_fail exn
 
-  let unsafe_append ~ensure_unique ~overcommit t hash v =
+  let unsafe_append_with_max_length ~max_length ~ensure_unique ~overcommit t
+      hash v =
     let kind = Val.kind v in
     let use_index =
       (* the index is required for non-minimal indexing strategies and
@@ -473,11 +527,19 @@ struct
       let dict = Dict.index t.dict in
       let off = Dispatcher.end_offset t.dispatcher in
 
-      let append = Suffix.append_exn (Fm.suffix t.fm) in
-      Val.encode_bin ~offset_of_key ~dict hash v append;
-
-      let open Int63.Syntax in
-      let len = Int63.to_int (Dispatcher.end_offset t.dispatcher - off) in
+      (* The entry is encoded before being written, to refuse it when it is too
+         long: nothing is written to the pack file in that case. *)
+      let entry =
+        let buf = Buffer.create 256 in
+        Val.encode_bin ~offset_of_key ~dict hash v (Buffer.add_string buf);
+        Buffer.contents buf
+      in
+      let len = String.length entry in
+      if len > max_length then
+        Fmt.invalid_arg
+          "Cannot write the entry of %a: its length %d is longer than %d bytes."
+          pp_hash hash len max_length;
+      Suffix.append_exn (Fm.suffix t.fm) entry;
       let key = Pack_key.v_direct ~offset:off ~length:len hash in
       let () =
         let should_index = t.indexing_strategy ~value_length:len kind in
@@ -494,6 +556,10 @@ struct
     | true ->
         let key = Pack_key.v_indexed hash in
         if unsafe_mem t key then key else unguarded_append ()
+
+  let unsafe_append ~ensure_unique ~overcommit t hash v =
+    unsafe_append_with_max_length ~max_length:max_entry_length ~ensure_unique
+      ~overcommit t hash v
 
   let unsafe_add t hash v =
     unsafe_append ~ensure_unique:true ~overcommit:false t hash v
@@ -549,4 +615,8 @@ struct
 
   let get_offset t key = Inner.get_offset (get_if_open_exn t) key
   let get_length t key = Inner.get_length (get_if_open_exn t) key
+
+  let unsafe_append_with_max_length ~max_length ~ensure_unique ~overcommit t =
+    Inner.unsafe_append_with_max_length ~max_length ~ensure_unique ~overcommit
+      (get_if_open_exn t)
 end

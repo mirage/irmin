@@ -99,6 +99,19 @@ module Make (Args : Args) = struct
 
     (* Get the childrens offsets and then read their keys at that offset. *)
     let decode_children_offsets ~off ~len t =
+      (* [len] comes from the header of the entry or from the index: it is
+         checked before anything is allocated. *)
+      if
+        len < 0
+        || len > max_entry_length
+        || Int63.Syntax.(
+             off < Int63.zero
+             || Int63.of_int len > Dispatcher.end_offset t.dispatcher - off)
+      then
+        raise
+          (Pack_store.Corrupted_store
+             (Fmt.str "Invalid length %d of the entry at offset %a." len
+                Int63.pp off));
       let buf = Bytes.create len in
       let _ = Dispatcher.read_exn t.dispatcher ~off ~len buf in
       let entry_of_offset offset =
