@@ -89,7 +89,6 @@ end = struct
 
   let pp_key = Irmin.Type.pp Hash.t
   let decode_key = Irmin.Type.(unstage (decode_bin Hash.t))
-  let decode_kind = Irmin.Type.(unstage (decode_bin Pack_value.Kind.t))
 
   (* [Repr] doesn't yet support buffered binary decoders, so we hack one
      together by re-interpreting [Invalid_argument _] exceptions from [Repr]
@@ -202,11 +201,55 @@ end = struct
       Index.close_exn index
   end
 
+  (* The data file may be corrupted: what is read from it is checked before
+     being used. *)
+  let corrupted ~off fmt =
+    Fmt.kstr
+      (fun msg ->
+        Fmt.failwith
+          "Couldn't decode the value at offset %a: %s. Corrupted data file?"
+          Int63.pp off msg)
+      fmt
+
+  (* A read past the data, in a hole of a sparse file or in a missing volume,
+     means that a length or an offset read from the files is wrong. *)
+  let read_or_corrupted ~off f =
+    try f ()
+    with
+    | Errors.Pack_error
+        (( `Read_out_of_bounds | `Invalid_sparse_read _ | `Invalid_prefix_read _
+         | `Invalid_volume_read _ | `Volume_not_found _ ) as e)
+    ->
+      corrupted ~off "%a" Errors.pp_base_error e
+
+  let length_header = function
+    | Pack_value.Kind.Contents -> Contents.length_header Contents
+    | kind -> Pack_value.Kind.length_header_exn kind
+
+  (* The lengths read from the files are checked before being used. An entry
+     holds a hash, a kind and, if any, a length header of at least one byte.
+     It ends before [end_offset], and is at most [max_entry_length] long. *)
+  let entry_limit ~off ~end_offset =
+    min (Int63.to_int Int63.Syntax.(end_offset - off)) max_entry_length
+
+  let check_entry_length ~off ~limit kind len =
+    let min_len =
+      match length_header kind with
+      | None -> Hash.hash_size + 1
+      | Some `Varint -> Hash.hash_size + 2
+    in
+    if len < min_len || len > limit then corrupted ~off "invalid length %d" len
+
   let decode_entry_length = function
     | Pack_value.Kind.Contents -> Contents.decode_bin_length
     | Commit_v1 | Commit_v2 | Dangling_parent_commit -> Commit.decode_bin_length
     | Inode_v1_stable | Inode_v1_unstable | Inode_v2_root | Inode_v2_nonroot ->
         Inode.decode_bin_length
+
+  let kind_of_magic ~off magic =
+    match Pack_value.Kind.of_magic magic with
+    | Some kind -> kind
+    | None -> corrupted ~off "unknown kind %C" magic
 
   let decode_entry_exn ~off ~buffer ~buffer_off =
     try
@@ -214,10 +257,14 @@ end = struct
       (* Decode the key and kind by hand *)
       let key = decode_key buffer buffer_pos in
       assert (!buffer_pos = buffer_off + Hash.hash_size);
-      let kind = decode_kind buffer buffer_pos in
-      assert (!buffer_pos = buffer_off + Hash.hash_size + 1);
+      let kind = kind_of_magic ~off buffer.[!buffer_pos] in
       (* Get the length of the entire entry *)
-      let entry_len = decode_entry_length kind buffer buffer_off in
+      let entry_len =
+        (* The sizers of Repr assert that the sizes they read are not
+           negative *)
+        try decode_entry_length kind buffer buffer_off
+        with Assert_failure _ -> corrupted ~off "negative length"
+      in
       { key; data = (off, entry_len, kind) }
     with
     | Invalid_argument msg when msg = "index out of bounds" ->
@@ -235,21 +282,34 @@ end = struct
     let length_length = !pos_ref - ilength in
     Hash.hash_size + 1 + length_length + suffix_length
 
-  let guess_entry_len dispatcher ~off =
+  (* The kind of the entry at [off], and its length read in its header if it
+     has one. *)
+  let read_entry_header dispatcher ~off =
     let min_bytes_needed_to_discover_length = Hash.hash_size + 1 in
     let max_bytes_needed_to_discover_length =
       min_bytes_needed_to_discover_length + Varint.max_encoded_size
     in
-    let buffer = Bytes.create max_bytes_needed_to_discover_length in
+    (* The bytes after the end of the data stop the decoding of the length *)
+    let buffer = Bytes.make max_bytes_needed_to_discover_length '\000' in
     let _len, _volume =
+      read_or_corrupted ~off @@ fun () ->
       Dispatcher.read_range_exn dispatcher ~off
         ~min_len:min_bytes_needed_to_discover_length
         ~max_len:max_bytes_needed_to_discover_length buffer
     in
-    decode_entry_len buffer
+    let kind = kind_of_magic ~off (Bytes.get buffer Hash.hash_size) in
+    match length_header kind with
+    | None -> (kind, None)
+    | Some `Varint -> (
+        (* A varint longer than [Varint.max_encoded_size] is read past the
+           buffer *)
+        match decode_entry_len buffer with
+        | len -> (kind, Some len)
+        | exception Invalid_argument _ -> corrupted ~off "invalid length header"
+        )
 
   (* Read at most [len], by checking that [(off, len)] don't go out of bounds of
-     the suffix file. *)
+     the suffix file. Return the number of bytes read. *)
   let io_read_at_most ~off ~len buffer dispatcher =
     let len =
       let open Int63.Syntax in
@@ -257,7 +317,8 @@ end = struct
       if bytes_after_off < Int63.of_int len then Int63.to_int bytes_after_off
       else len
     in
-    Dispatcher.read_exn dispatcher ~off ~len buffer
+    let _ = Dispatcher.read_exn dispatcher ~off ~len buffer in
+    len
 
   let on_entry { data; key } stats iter_pack_entry missing_hash =
     [%log.debug "k = %a (off, len, kind) = %a" pp_key key pp_index_value data];
@@ -274,14 +335,69 @@ end = struct
       iter_pack_entry =
     let stats = Stats.empty () in
     let buffer = ref (Bytes.create initial_buffer_size) in
+    (* The buffer grows geometrically, up to [limit] *)
+    let grow ~limit len =
+      let size = Bytes.length !buffer in
+      if len > size then buffer := Bytes.create (max len (min (2 * size) limit))
+    in
+    (* [read ~off ~limit len] is the bytes at [off], at most [len] of them: the
+       read stops at the end of a chunk or of a volume. *)
+    let read ~off ~limit len =
+      grow ~limit len;
+      let len, _volume =
+        read_or_corrupted ~off @@ fun () ->
+        Dispatcher.read_range_exn dispatcher ~off
+          ~min_len:(min len (Hash.hash_size + 1))
+          ~max_len:len !buffer
+      in
+      (* The decoders read the bytes of the string: it is not used once the
+         buffer changes *)
+      if len = Bytes.length !buffer then Bytes.unsafe_to_string !buffer
+      else Bytes.sub_string !buffer 0 len
+    in
+    (* An entry without length header is read in a window which grows until
+       it can be decoded. The sizers of Repr do not read what they skip: an
+       entry longer than the bytes read is read again in full. *)
+    let rec decode_without_header ~off ~limit window =
+      let bytes = read ~off ~limit window in
+      let len = String.length bytes in
+      match decode_entry_exn ~off ~buffer:bytes ~buffer_off:0 with
+      | { data = _, entry_len, kind; _ } as entry ->
+          check_entry_length ~off ~limit kind entry_len;
+          if entry_len <= len then entry
+          else if len < window then corrupted ~off "truncated entry"
+          else decode_without_header ~off ~limit entry_len
+      | exception Not_enough_buffer ->
+          if len < window || window = limit then
+            corrupted ~off "truncated entry"
+          else decode_without_header ~off ~limit (min (2 * window) limit)
+    in
     let on_entry missing_hash off =
-      let len = guess_entry_len dispatcher ~off in
-      if len > Bytes.length !buffer then buffer := Bytes.create (2 * len);
-      let _ = Dispatcher.read_exn dispatcher ~off ~len !buffer in
+      let limit =
+        entry_limit ~off ~end_offset:(Dispatcher.end_offset dispatcher)
+      in
       let { key; data } =
-        decode_entry_exn ~off
-          ~buffer:(Bytes.unsafe_to_string !buffer)
-          ~buffer_off:0
+        match read_entry_header dispatcher ~off with
+        | _, None ->
+            decode_without_header ~off ~limit (min initial_buffer_size limit)
+        | kind, Some len ->
+            check_entry_length ~off ~limit kind len;
+            grow ~limit len;
+            let _ =
+              read_or_corrupted ~off @@ fun () ->
+              Dispatcher.read_exn dispatcher ~off ~len !buffer
+            in
+            let entry =
+              try
+                decode_entry_exn ~off
+                  ~buffer:(Bytes.unsafe_to_string !buffer)
+                  ~buffer_off:0
+              with Not_enough_buffer -> corrupted ~off "truncated entry"
+            in
+            let _, entry_len, _ = entry.data in
+            if entry_len <> len then
+              corrupted ~off "length %d instead of %d" entry_len len;
+            entry
       in
       let off', entry_len, kind = data in
       let entry_lenL = Int63.of_int entry_len in
@@ -307,20 +423,29 @@ end = struct
   let ingest_data_file_before_v3 ~initial_buffer_size ~progress ~total
       dispatcher iter_pack_entry =
     let buffer = ref (Bytes.create initial_buffer_size) in
+    (* The number of bytes of data in the buffer. The bytes after them are
+       zeros. *)
+    let filled = ref 0 in
     let refill_buffer ~from =
       let buffer_len = Bytes.length !buffer in
-      let _ = io_read_at_most ~off:from ~len:buffer_len !buffer dispatcher in
-      ()
+      let len =
+        read_or_corrupted ~off:from @@ fun () ->
+        io_read_at_most ~off:from ~len:buffer_len !buffer dispatcher
+      in
+      Bytes.fill !buffer len (buffer_len - len) '\000';
+      filled := len
     in
     let expand_and_refill_buffer ~from =
       let length = Bytes.length !buffer in
-      if length > 1_000_000_000 (* 1 GB *) then
+      (* All the data left is in the buffer *)
+      if !filled < length then corrupted ~off:from "truncated entry"
+      else if length >= max_entry_length then
         Fmt.failwith
           "Couldn't decode the value at offset %a in %d of buffer space. \
            Corrupted data file?"
           Int63.pp from length
       else (
-        buffer := Bytes.create (2 * length);
+        buffer := Bytes.create (min (2 * length) max_entry_length);
         refill_buffer ~from)
     in
     let stats = Stats.empty () in
@@ -338,6 +463,9 @@ end = struct
           with
           | { key; data } ->
               let off', entry_len, kind = data in
+              check_entry_length ~off
+                ~limit:(entry_limit ~off ~end_offset:total)
+                kind entry_len;
               let entry_lenL = Int63.of_int entry_len in
               assert (off = off');
               Stats.add stats kind;
