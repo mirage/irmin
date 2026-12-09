@@ -445,14 +445,22 @@ struct
     in
     match f (cast t) with v -> on_success v | exception exn -> on_fail exn
 
+  (* [never_indexed t kind] is [true] if the indexing strategy of [t] never
+     indexes the objects of kind [kind]. The built-in strategies ignore
+     [value_length]. A custom one is probed with the smallest and the largest
+     lengths: this is exact if it is monotonic in [value_length]; otherwise
+     deduplication is skipped more often, which is safe. *)
+  let never_indexed t kind =
+    not
+      (t.indexing_strategy ~value_length:0 kind
+      || t.indexing_strategy ~value_length:max_int kind)
+
   let unsafe_append ~ensure_unique ~overcommit t hash v =
     let kind = Val.kind v in
     let use_index =
-      (* the index is required for non-minimal indexing strategies and
-         for commits. *)
-      (not (Irmin_pack.Indexing_strategy.is_minimal t.indexing_strategy))
-      || kind = Commit_v1
-      || kind = Commit_v2
+      (* Deduplication looks the hash up in the index: there is no point in
+         doing it for the objects that the indexing strategy never indexes. *)
+      not (never_indexed t kind)
     in
     let unguarded_append () =
       let offset_of_key k =
@@ -491,9 +499,16 @@ struct
     in
     match ensure_unique && use_index with
     | false -> unguarded_append ()
-    | true ->
-        let key = Pack_key.v_indexed hash in
-        if unsafe_mem t key then key else unguarded_append ()
+    | true -> (
+        (* Only deduplicate onto an object that the index finds: an object of
+           the staging table that was not indexed could not be found by its
+           hash after the next flush. *)
+        match Index.find (Fm.index t.fm) hash with
+        | None -> unguarded_append ()
+        | Some (offset, length, _) ->
+            let key = Pack_key.v_direct ~offset ~length hash in
+            if Tbl.mem t.staging hash || pack_file_contains_key t key then key
+            else unguarded_append ())
 
   let unsafe_add t hash v =
     unsafe_append ~ensure_unique:true ~overcommit:false t hash v

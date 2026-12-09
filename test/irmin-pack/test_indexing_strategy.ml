@@ -111,8 +111,49 @@ let test_unique_when_switched ~fs () =
 
   Store.Repo.close repo
 
+(* Two equal subtrees, physically distinct, in one commit. With a strategy
+   that does not index nodes, the second one must not be deduplicated onto a
+   key that cannot be resolved once the staging table is flushed. *)
+let test_equal_subtrees indexing_strategy ~fs () =
+  let root = root fs in
+  rm_dir root;
+  Eio.Switch.run @@ fun sw ->
+  let info () = Store.Info.empty in
+  let repo =
+    Store.Repo.v (config ~sw ~fs ~indexing_strategy ~fresh:true root)
+  in
+  let tree = Store.Tree.add (Store.Tree.empty ()) [ "a"; "f" ] "same" in
+  let tree = Store.Tree.add tree [ "b"; "f" ] "same" in
+  Store.set_tree_exn ~info (Store.main repo) [] tree;
+  let check msg repo =
+    let main = Store.main repo in
+    Alcotest.(check (option string))
+      (msg ^ ": a/f") (Some "same")
+      (Store.find main [ "a"; "f" ]);
+    Alcotest.(check (option string))
+      (msg ^ ": b/f") (Some "same")
+      (Store.find main [ "b"; "f" ])
+  in
+  check "same session" repo;
+  Store.Repo.close repo;
+  let repo =
+    Store.Repo.v (config ~sw ~fs ~indexing_strategy ~readonly:true root)
+  in
+  check "after reopening" repo;
+  Store.Repo.close repo
+
+(* A strategy equal to [minimal], but not physically equal to it. *)
+let minimal_copy : Irmin_pack.Indexing_strategy.t =
+ fun ~value_length kind ->
+  Irmin_pack.Indexing_strategy.minimal ~value_length kind
+
 let tests ~fs =
   [
     Alcotest.test_case "test unique when switching strategies" `Quick
       (test_unique_when_switched ~fs);
+    Alcotest.test_case "equal subtrees with minimal_with_contents" `Quick
+      (test_equal_subtrees Irmin_pack.Indexing_strategy.minimal_with_contents
+         ~fs);
+    Alcotest.test_case "equal subtrees with a copy of minimal" `Quick
+      (test_equal_subtrees minimal_copy ~fs);
   ]
