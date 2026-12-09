@@ -1,3 +1,14 @@
+## Unreleased
+
+### Fixed
+
+- **irmin-pack**
+  - With an indexing strategy that does not index nodes (such as
+    `minimal_with_contents`), two equal subtrees written in the same batch
+    could leave a pointer that could not be read back after the next flush
+    ("dangling hash"). Objects are now only deduplicated onto an object found
+    in the index (@balat)
+
 ## 3.11.0 (2025-06-19)
 
 ### Added
