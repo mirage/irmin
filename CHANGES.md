@@ -22,6 +22,10 @@
     build on Windows. On macOS, the `maxrss` of the GC stats is now in
     kibibytes (bytes divided by 1024) instead of kilobytes (divided by
     1000) (#2458, @balat)
+- **irmin-test**
+  - `irmin-test.bench` uses `Irmin_unix.Rusage` instead of its own
+    `getrusage` stubs, so `irmin-test` builds on Windows. Its `maxrss`
+    metric is in MiB on every system, as its unit says (#2458, @balat)
 - **irmin-fs**
   - A file that exists but cannot be read (permission denied, loop of
     symbolic links) raises an error instead of being taken for an absent
