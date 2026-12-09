@@ -18,6 +18,10 @@
     store, an index reconstructed in place, or a copy replaces them instead
     of writing to their targets. File system errors when creating or opening
     files are returned as `Io_misc` errors (#2419, @balat)
+  - Use `Irmin_unix.Rusage` instead of the `rusage` package, which does not
+    build on Windows. On macOS, the `maxrss` of the GC stats is now in
+    kibibytes (bytes divided by 1024) instead of kilobytes (divided by
+    1000) (#2458, @balat)
 - **irmin-fs**
   - A file that exists but cannot be read (permission denied, loop of
     symbolic links) raises an error instead of being taken for an absent

@@ -14,8 +14,7 @@
   repr
   ppx_repr
   bench_common
-  mtime
-  rusage))
+  mtime))
 
 (library
  (name bench_common)
