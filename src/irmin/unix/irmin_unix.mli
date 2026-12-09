@@ -20,6 +20,9 @@
 
 module Info = Info.Make
 
+module Rusage = Rusage
+(** Resource usage of the current process. *)
+
 val info :
   ?author:string ->
   ('a, Format.formatter, unit, unit -> Irmin.Info.default) format4 ->

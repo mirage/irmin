@@ -15,6 +15,7 @@
  *)
 
 module Info = Info.Make
+module Rusage = Rusage
 module I = Info (Irmin.Info.Default)
 
 let info = I.v

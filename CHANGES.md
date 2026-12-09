@@ -1,5 +1,12 @@
 ## 4.0.0
 
+### Added
+
+- **irmin**
+  - `Irmin_unix.Rusage`, the resource usage of the current process, which
+    also builds on Windows. `maxrss` is in kibibytes on Linux, the BSDs,
+    macOS and Windows (#2458, @balat)
+
 ### Changed
 
 - Convert to direct-style with Eio (#2149, @patricoferris, @ElectreAAS, @clecat, @art-w)
