@@ -109,8 +109,42 @@ let test_unique_when_switched () =
 
   Store.Repo.close repo
 
+(* Two equal subtrees, physically distinct, in one commit. With a strategy
+   that does not index nodes, the second one must not be deduplicated onto a
+   key that cannot be resolved once the staging table is flushed. *)
+let test_equal_subtrees indexing_strategy () =
+  let info () = Store.Info.empty in
+  let* repo = Store.Repo.v (config ~indexing_strategy ~fresh:true ()) in
+  let* tree = Store.Tree.add (Store.Tree.empty ()) [ "a"; "f" ] "same" in
+  let* tree = Store.Tree.add tree [ "b"; "f" ] "same" in
+  let* main = Store.main repo in
+  let* () = Store.set_tree_exn ~info main [] tree in
+  let check msg main =
+    let* a = Store.find main [ "a"; "f" ] in
+    let+ b = Store.find main [ "b"; "f" ] in
+    Alcotest.(check (option string)) (msg ^ ": a/f") (Some "same") a;
+    Alcotest.(check (option string)) (msg ^ ": b/f") (Some "same") b
+  in
+  let* () = check "same session" main in
+  let* () = Store.Repo.close repo in
+  let* repo = Store.Repo.v (config ~indexing_strategy ~readonly:true ()) in
+  let* main = Store.main repo in
+  let* () = check "after reopening" main in
+  Store.Repo.close repo
+
+(* A strategy equal to [minimal], but not physically equal to it. *)
+let minimal_copy : Irmin_pack.Indexing_strategy.t =
+ fun ~value_length kind ->
+  Irmin_pack.Indexing_strategy.minimal ~value_length kind
+
 let tests =
   [
     Alcotest_lwt.test_case "test unique when switching strategies" `Quick
       (fun _switch () -> test_unique_when_switched ());
+    Alcotest_lwt.test_case "equal subtrees with minimal_with_contents" `Quick
+      (fun _switch () ->
+        test_equal_subtrees Irmin_pack.Indexing_strategy.minimal_with_contents
+          ());
+    Alcotest_lwt.test_case "equal subtrees with a copy of minimal" `Quick
+      (fun _switch () -> test_equal_subtrees minimal_copy ());
   ]
