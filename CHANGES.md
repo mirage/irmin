@@ -1,5 +1,13 @@
 ## 4.0.0
 
+### Added
+
+- **irmin-server**, **irmin-client**
+  - Add a `max_message_size` option to `Irmin_server_unix.Make(_).v`,
+    `Irmin_client.config` and `connect` (#2432, @balat)
+- **irmin-cli**
+  - Add the `--max-message-size` option to `irmin server` (#2432, @balat)
+
 ### Changed
 
 - Convert to direct-style with Eio (#2149, @patricoferris, @ElectreAAS, @clecat, @art-w)
@@ -20,6 +28,22 @@
   - `notty` is now optional, as it does not support OCaml 5.4 yet. Without
     it, the `show` command of `irmin-tezos-explorer` only reports an error
     (@balat)
+- **irmin-server**, **irmin-client**
+  - A connection does not send nor accept the messages longer than
+    `max_message_size`, 64 MiB by default. This includes the slices of
+    `export` and `import`, which are sent as one message (#2432, @balat)
+  - A client is closed when a request fails before its response is read in
+    full: its connection cannot be used any more (#2432, @balat)
+  - The server does not send the notification of a watch when it is longer
+    than `max_message_size` (#2432, @balat)
+  - A watch of the client stops when its connection is closed by the server,
+    when a notification is longer than the `max_message_size` of the client,
+    as it cannot be skipped, or on an error while reading a notification
+    (#2432, @balat)
+- **irmin-server**
+  - Remove the `buffer` field of `Conn.t` and the `buffer_size` argument of
+    `Conn.v`, which are not used any more. `Conn.t` is now private: a
+    connection is made with `Conn.v` (#2432, @balat)
 
 ## 3.11.0 (2025-06-19)
 
