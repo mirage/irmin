@@ -14,6 +14,10 @@
     build on Windows. On macOS, the `maxrss` of the GC stats is now in
     kibibytes (bytes divided by 1024) instead of kilobytes (divided by
     1000) (#2462, @balat)
+- **irmin-test**
+  - `irmin-test.bench` uses `Irmin_unix.Rusage` instead of its own
+    `getrusage` stubs, so `irmin-test` builds on Windows. Its `maxrss`
+    metric is in MiB on every system, as its unit says (#2462, @balat)
 
 ## 3.11.0 (2025-06-19)
 
