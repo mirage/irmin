@@ -7,6 +7,7 @@
  (libraries
   irmin
   irmin.mem
+  irmin.unix
   irmin-test
   alcotest
   alcotest-lwt

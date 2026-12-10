@@ -1,3 +1,12 @@
+## Unreleased
+
+### Added
+
+- **irmin**
+  - `Irmin_unix.Rusage`, the resource usage of the current process, which
+    also builds on Windows. `maxrss` is in kibibytes on Linux, the BSDs,
+    macOS and Windows (#2462, @balat)
+
 ## 3.11.0 (2025-06-19)
 
 ### Added
