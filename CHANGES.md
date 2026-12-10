@@ -7,6 +7,14 @@
     also builds on Windows. `maxrss` is in kibibytes on Linux, the BSDs,
     macOS and Windows (#2462, @balat)
 
+### Changed
+
+- **irmin-pack**
+  - Use `Irmin_unix.Rusage` instead of the `rusage` package, which does not
+    build on Windows. On macOS, the `maxrss` of the GC stats is now in
+    kibibytes (bytes divided by 1024) instead of kilobytes (divided by
+    1000) (#2462, @balat)
+
 ## 3.11.0 (2025-06-19)
 
 ### Added

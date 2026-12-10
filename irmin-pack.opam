@@ -25,7 +25,6 @@ depends: [
   "cmdliner"     {>= "1.3.0"}
   "optint"       {>= "0.1.0"}
   "checkseum"
-  "rusage"
   "irmin-test"   {with-test & = version}
   "alcotest-lwt" {with-test}
   "astring"      {with-test}

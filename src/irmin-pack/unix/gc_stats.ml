@@ -28,8 +28,8 @@ module Steps_timer = struct
   let get_wtime () =
     (Mtime_clock.now () |> Mtime.to_uint64_ns |> Int64.to_float) /. 1e9
 
-  let get_stime () = Rusage.((get Self).stime)
-  let get_utime () = Rusage.((get Self).utime)
+  let get_stime () = Irmin_unix.Rusage.((get ()).stime)
+  let get_utime () = Irmin_unix.Rusage.((get ()).utime)
 
   let create first_stepname =
     let wall = get_wtime () in
@@ -110,27 +110,17 @@ module Worker = struct
   }
   (** [t] is the running state while computing the stats *)
 
-  let is_darwin =
-    lazy
-      (try
-         match Unix.open_process_in "uname" |> input_line with
-         | "Darwin" -> true
-         | _ -> false
-       with Unix.Unix_error _ -> false)
-
   let get_wtime () =
     (Mtime_clock.now () |> Mtime.to_uint64_ns |> Int64.to_float) /. 1e9
 
-  let get_stime () = Rusage.((get Self).stime)
-  let get_utime () = Rusage.((get Self).utime)
+  let get_stime () = Irmin_unix.Rusage.((get ()).stime)
+  let get_utime () = Irmin_unix.Rusage.((get ()).utime)
 
   let get_rusage : unit -> S.rusage =
    fun () ->
-    let Rusage.{ maxrss; minflt; majflt; inblock; oublock; nvcsw; nivcsw; _ } =
-      Rusage.(get Self)
-    in
-    let maxrss =
-      if Lazy.force is_darwin then Int64.div maxrss 1000L else maxrss
+    let Irmin_unix.Rusage.
+          { maxrss; minflt; majflt; inblock; oublock; nvcsw; nivcsw; _ } =
+      Irmin_unix.Rusage.get ()
     in
     S.{ maxrss; minflt; majflt; inblock; oublock; nvcsw; nivcsw }
 

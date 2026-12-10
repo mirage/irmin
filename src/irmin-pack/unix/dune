@@ -15,7 +15,7 @@
   optint
   checkseum
   checkseum.ocaml
-  rusage)
+  irmin.unix)
  (preprocess
   (pps ppx_irmin.internal))
  (instrumentation
