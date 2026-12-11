@@ -18,7 +18,7 @@
   optint
   checkseum
   checkseum.c
-  rusage)
+  irmin.unix)
  (preprocess
   (pps ppx_irmin.internal))
  (instrumentation

@@ -86,7 +86,7 @@ end
 
 module Latest_gc = struct
   type rusage = {
-    maxrss : int64;
+    maxrss : int64;  (** In kibibytes. *)
     minflt : int64;
     majflt : int64;
     inblock : int64;
@@ -124,7 +124,7 @@ module Latest_gc = struct
   (** Stats gathered for one worker step *)
 
   type worker = {
-    initial_maxrss : int64;
+    initial_maxrss : int64;  (** In kibibytes. *)
     initial_heap_words : int;
     initial_top_heap_words : int;
     initial_stack_size : int;

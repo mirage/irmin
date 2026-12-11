@@ -24,6 +24,7 @@ let suite =
     ("hash", Test_hash.suite);
     ("conf", Test_conf.suite);
     ("watch", Test_watch.suite);
+    ("rusage", Test_rusage.suite);
   ]
 
 let () =

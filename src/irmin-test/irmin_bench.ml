@@ -115,9 +115,9 @@ struct
     aux [] 0
 
   let get_maxrss () =
-    let usage = Rusage.get SELF in
+    let usage = Irmin_unix.Rusage.get () in
     let ( / ) = Int64.div in
-    Int64.to_int (usage.maxrss / 1024L / 1024L)
+    Int64.to_int (usage.maxrss / 1024L)
 
   let no_tags x = x
 

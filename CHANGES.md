@@ -1,5 +1,12 @@
 ## 4.0.0
 
+### Added
+
+- **irmin**
+  - `Irmin_unix.Rusage`, the resource usage of the current process, which
+    also builds on Windows. `maxrss` is in kibibytes on Linux, the BSDs,
+    macOS and Windows (#2458, @balat)
+
 ### Changed
 
 - Convert to direct-style with Eio (#2149, @patricoferris, @ElectreAAS, @clecat, @art-w)
@@ -11,6 +18,14 @@
     store, an index reconstructed in place, or a copy replaces them instead
     of writing to their targets. File system errors when creating or opening
     files are returned as `Io_misc` errors (#2419, @balat)
+  - Use `Irmin_unix.Rusage` instead of the `rusage` package, which does not
+    build on Windows. On macOS, the `maxrss` of the GC stats is now in
+    kibibytes (bytes divided by 1024) instead of kilobytes (divided by
+    1000) (#2458, @balat)
+- **irmin-test**
+  - `irmin-test.bench` uses `Irmin_unix.Rusage` instead of its own
+    `getrusage` stubs, so `irmin-test` builds on Windows. Its `maxrss`
+    metric is in MiB on every system, as its unit says (#2458, @balat)
 - **irmin-fs**
   - A file that exists but cannot be read (permission denied, loop of
     symbolic links) raises an error instead of being taken for an absent
