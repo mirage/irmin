@@ -1,3 +1,15 @@
+## Unreleased
+
+### Fixed
+
+- **irmin-pack**
+  - Opening or reloading a store whose dictionary has an entry with an
+    invalid length, or more entries than its capacity, fails with
+    `Decoding_error`. The dictionary is read by chunks, so that a corrupted
+    end offset does not allocate the whole size at once. A read-only store
+    checks that the end offsets of the control file are not past the end of
+    the files when it is reloaded, as when it is opened (#2444, @balat)
+
 ## 3.11.0 (2025-06-19)
 
 ### Added
