@@ -56,6 +56,18 @@ module Make (Io : Io_intf.S) (Errs : Io_errors.S with module Io = Io) = struct
       rw_perm = create_rw_perm ();
     }
 
+  (* [end_poff] must not be past the end of the file. Returns the offset of
+     the end of the file. *)
+  let check_end_poff ~end_poff ~dead_header_size io =
+    let open Result_syntax in
+    let* real_offset = Io.read_size io in
+    let dead_header_size = Int63.of_int dead_header_size in
+    let real_offset_without_header =
+      Int63.Syntax.(real_offset - dead_header_size)
+    in
+    if real_offset_without_header < end_poff then Error `Inconsistent_store
+    else Ok real_offset_without_header
+
   (** A store is consistent if the real offset of the suffix/dict files is the
       one recorded in the control file. When opening the store, the offset from
       the control file is passed as the [end_poff] argument to the [open_ro],
@@ -68,20 +80,15 @@ module Make (Io : Io_intf.S) (Errs : Io_errors.S with module Io = Io) = struct
       disk. *)
   let check_consistent_store ~end_poff ~dead_header_size io =
     let open Result_syntax in
-    let* real_offset = Io.read_size io in
-    let dead_header_size = Int63.of_int dead_header_size in
-    let real_offset_without_header =
-      Int63.Syntax.(real_offset - dead_header_size)
+    let+ real_offset_without_header =
+      check_end_poff ~end_poff ~dead_header_size io
     in
-    if real_offset_without_header < end_poff then Error `Inconsistent_store
-    else (
-      if real_offset_without_header > end_poff then
-        [%log.warn
-          "The end offset in the control file %a is smaller than the offset on \
-           disk %a for %a; the store was closed in a inconsistent state."
-          Int63.pp end_poff Int63.pp real_offset_without_header Eio.Path.pp
-            (Io.path io)];
-      Ok ())
+    if real_offset_without_header > end_poff then
+      [%log.warn
+        "The end offset in the control file %a is smaller than the offset on \
+         disk %a for %a; the store was closed in a inconsistent state."
+        Int63.pp end_poff Int63.pp real_offset_without_header Eio.Path.pp
+          (Io.path io)]
 
   let open_rw ~sw ~path ~end_poff ~dead_header_size =
     let open Result_syntax in
@@ -121,8 +128,15 @@ module Make (Io : Io_intf.S) (Errs : Io_errors.S with module Io = Io) = struct
     match t.rw_perm with
     | Some _ -> Error `Rw_not_allowed
     | None ->
-        Atomic.set t.persisted_end_poff new_end_poff;
-        Ok ()
+        (* The new offset comes from the control file: it must not be past
+           the end of the file. The file may be longer, as the writer appends
+           to it before it updates the control file. *)
+        let open Result_syntax in
+        let dead_header_size = Int63.to_int t.dead_header_size in
+        let+ (_ : int63) =
+          check_end_poff ~end_poff:new_end_poff ~dead_header_size t.io
+        in
+        Atomic.set t.persisted_end_poff new_end_poff
 
   let flush t =
     match t.rw_perm with

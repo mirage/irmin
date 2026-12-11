@@ -35,17 +35,36 @@ module type S = sig
     size:int63 ->
     dead_header_size:int ->
     Eio.Fs.dir_ty Eio.Path.t ->
-    (t, [> Io.open_error | Io.read_error | `Inconsistent_store ]) result
+    ( t,
+      [> Io.open_error | Io.read_error | `Inconsistent_store | `Decoding_error ]
+    )
+    result
 
   val open_ro :
     sw:Eio.Switch.t ->
     size:int63 ->
     dead_header_size:int ->
     Eio.Fs.dir_ty Eio.Path.t ->
-    (t, [> Io.open_error | Io.read_error | `Inconsistent_store ]) result
+    ( t,
+      [> Io.open_error | Io.read_error | `Inconsistent_store | `Decoding_error ]
+    )
+    result
 
   val refresh_end_poff :
-    t -> int63 -> (unit, [> Io.read_error | `Rw_not_allowed ]) result
+    t ->
+    int63 ->
+    ( unit,
+      [> Io.read_error
+      | `Rw_not_allowed
+      | `Inconsistent_store
+      | `Decoding_error ] )
+    result
+  (** Ingest the new end offset of the dictionary, in RO mode, and read the new
+      entries. It fails with [Inconsistent_store] when the new end offset is
+      before the previous one or past the end of the file, and with
+      [Decoding_error] when an entry has an invalid length or when the
+      dictionary has more entries than its capacity: the entries before it are
+      kept, and the next call reads again from it. *)
 
   val empty_buffer : t -> bool
   val end_poff : t -> int63
