@@ -69,7 +69,9 @@ module Serde = struct
     let+ version =
       match Version.of_bin left with
       | None -> Error (`Unknown_major_pack_version left)
-      | Some (`V1 | `V2) -> assert false (* TODO: create specific error *)
+      | Some (`V1 | `V2) ->
+          (* Control files appeared with [V3]. *)
+          Error (`Corrupted_control_file ctx)
       | Some ((`V3 | `V4 | `V5) as x) -> Ok x
     in
     (version, right)
@@ -283,19 +285,16 @@ module Serde = struct
       let of_bin_string ctx s =
         let open Result_syntax in
         let* version, payload = extract_version_and_payload ctx s in
-        let route_version () =
-          match version with
-          | `V3 | `V4 -> assert false
-          | `V5 ->
-              Plv5.of_bin_string payload >>= fun payload ->
-              (match Plv5.is_checksum_valid payload with
-                | false -> Invalid (V5 payload)
-                | true -> Valid (V5 payload))
-              |> Result.ok
-        in
-        match route_version () with
-        | Ok _ as x -> x
-        | Error _ -> Error (`Corrupted_control_file ctx)
+        match version with
+        | `V3 | `V4 ->
+            (* Volumes appeared with [V5]. *)
+            Error (`Corrupted_control_file ctx)
+        | `V5 -> (
+            match Plv5.of_bin_string payload with
+            | Ok payload when Plv5.is_checksum_valid payload ->
+                Ok (Valid (V5 payload))
+            | Ok payload -> Ok (Invalid (V5 payload))
+            | Error _ -> Error (`Corrupted_control_file ctx))
     end
 
     module Payload = Data.Plv5
@@ -317,6 +316,7 @@ end
 
 module Make (Serde : Serde.S) (Io : Io_intf.S) = struct
   module Io = Io
+  module Errs = Io_errors.Make (Io)
 
   type payload = Serde.payload
 
@@ -347,9 +347,26 @@ module Make (Serde : Serde.S) (Io : Io_intf.S) = struct
           let+ () = Io.move_file ~src:tmp_path ~dst:t.path in
           Atomic.set t.payload payload
 
+  (* A control file fits in a page. A larger file is refused before it is
+     read, as it may be a sparse file of any size. *)
+  let read_string io =
+    let open Result_syntax in
+    let path = Eio.Path.native_exn @@ Io.path io in
+    let map_error = function
+      | Ok _ as ok -> ok
+      | Error ((`Io_misc _ | `Closed) as e) -> Error e
+      | Error (`Read_out_of_bounds | `Invalid_argument) ->
+          (* The file is shorter than its size read just before. *)
+          Error (`Corrupted_control_file path)
+    in
+    let* size = map_error (Io.read_size io) in
+    let size = Int63.to_int size in
+    if size > Io.page_size then Error (`Corrupted_control_file path)
+    else map_error (Io.read_to_string io ~off:Int63.zero ~len:size)
+
   let read io =
     let open Result_syntax in
-    let* string = Io.read_all_to_string io in
+    let* string = read_string io in
     Serde.of_bin_string (Eio.Path.native_exn @@ Io.path io) string
 
   let create_rw ~sw ~path ~tmp_path ~overwrite (payload : payload) =
@@ -359,11 +376,22 @@ module Make (Serde : Serde.S) (Io : Io_intf.S) = struct
     let+ () = write io payload in
     { io; payload = Atomic.make payload; path; tmp_path; lock }
 
+  (* [close_on_error io r] is [r], after closing [io] when [r] is an error, as
+     [io] is not kept then: the switch would close it only when it ends. An
+     error when closing is only logged: [r] reports the first error. *)
+  let close_on_error io = function
+    | Ok _ as ok -> ok
+    | Error _ as e ->
+        Errs.log_if_error
+          (Fmt.str "closing the control file %a" Eio.Path.pp (Io.path io))
+          (Io.close io);
+        e
+
   let open_ ~sw ~path ~tmp_path ~readonly =
     let open Result_syntax in
     let lock = Eio.Mutex.create () in
     let* io = Io.open_ ~sw ~path ~readonly in
-    let+ payload = read io in
+    let+ payload = close_on_error io (read io) in
     { io; payload = Atomic.make payload; path; tmp_path; lock }
 
   let close t = Eio.Mutex.use_rw ~protect:true t.lock @@ fun () -> Io.close t.io
@@ -387,15 +415,18 @@ module Make (Serde : Serde.S) (Io : Io_intf.S) = struct
   let read_payload ~sw ~path =
     let open Result_syntax in
     let* io = Io.open_ ~sw ~path ~readonly:true in
-    let* payload = read io in
+    let* payload = close_on_error io (read io) in
     let+ () = Io.close io in
     payload
 
   let read_raw_payload ~sw ~path =
     let open Result_syntax in
     let* io = Io.open_ ~sw ~path ~readonly:true in
-    let* string = Io.read_all_to_string io in
-    let* payload = Serde.raw_of_bin_string (Eio.Path.native_exn path) string in
+    let* payload =
+      close_on_error io
+        (let* string = read_string io in
+         Serde.raw_of_bin_string (Eio.Path.native_exn path) string)
+    in
     let+ () = Io.close io in
     payload
 

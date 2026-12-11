@@ -9,6 +9,12 @@
 ; only reports an error.
 
 (library
+ (name store_text)
+ (modules store_text)
+ (optional)
+ (libraries notty uutf))
+
+(library
  (name tezos_explorer_show)
  (modules show)
  (optional)
@@ -16,6 +22,7 @@
   (:standard -open Tezos_explorer))
  (libraries
   tezos_explorer
+  store_text
   irmin-pack
   irmin-pack.unix
   irmin-tezos
