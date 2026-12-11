@@ -1,3 +1,8 @@
+(library
+ (name store_text)
+ (modules store_text)
+ (libraries notty uutf))
+
 (executable
  (public_name irmin-tezos-explorer)
  (package irmin-pack-tools)
@@ -12,6 +17,7 @@
   index.unix
   hex
   ptime
-  cmdliner)
+  cmdliner
+  store_text)
  (preprocess
   (pps ppx_repr)))

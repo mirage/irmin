@@ -9,6 +9,15 @@ module Varint = struct
   let max_encoded_size = 9
 end
 
+(* The store files read by the tools may be corrupted: they are what the tools
+   are for. *)
+exception Corrupted of string
+
+let corrupted fmt = Fmt.kstr (fun s -> raise (Corrupted s)) fmt
+
+(* The longest entry read by the tools: the size of their buffers. *)
+let max_entry_len = 4096 * 4096
+
 module Make (Conf : Irmin_pack.Conf.S) (Schema : Irmin.Schema.Extended) = struct
   module Maker = Irmin_pack_unix.Maker (Conf)
   module Store = Maker.Make (Schema)
@@ -50,42 +59,56 @@ module Make (Conf : Irmin_pack.Conf.S) (Schema : Irmin.Schema.Extended) = struct
 
   let min_bytes_needed_to_discover_length = Hash.hash_size + 1
 
-  let decode_entry_header buffer =
-    let buffer = Bytes.unsafe_to_string buffer in
-    let i0 = 0 in
+  let kind_of_magic ~off c =
+    match Kind.of_magic_exn c with
+    | kind -> kind
+    | exception Failure _ ->
+        corrupted "unknown kind of entry %C at offset %d" c (Int63.to_int off)
 
-    let imagic = i0 + Hash.hash_size in
-    let kind = Kind.of_magic_exn buffer.[imagic] in
+  let check_entry_len ~off len =
+    if len < min_bytes_needed_to_discover_length || len > max_entry_len then
+      corrupted "the entry at offset %d is %d bytes long" (Int63.to_int off) len
 
-    let ilength = i0 + Hash.hash_size + 1 in
+  (* [read] is the number of bytes read in [buffer]. Only these bytes are
+     decoded: [Varint.decode_bin] raises [Invalid_argument] at the end of the
+     string. *)
+  let decode_entry_len ~off ~read buffer =
+    let buffer =
+      Bytes.sub_string buffer 0 (min read max_bytes_needed_to_discover_length)
+    in
+    let ilength = Hash.hash_size + 1 in
     let pos_ref = ref ilength in
-    let suffix_length = Varint.decode_bin buffer pos_ref in
+    let suffix_length =
+      match Varint.decode_bin buffer pos_ref with
+      | suffix_length -> suffix_length
+      | exception Invalid_argument _ ->
+          corrupted "the entry at offset %d has a length which is not valid"
+            (Int63.to_int off)
+    in
+    if suffix_length < 0 || suffix_length > max_entry_len then
+      corrupted "the entry at offset %d has a length of %d bytes"
+        (Int63.to_int off) suffix_length;
     let length_length = !pos_ref - ilength in
+    let len = Hash.hash_size + 1 + length_length + suffix_length in
+    check_entry_len ~off len;
+    len
 
-    (kind, Hash.hash_size + 1 + length_length + suffix_length)
-
-  let decode_entry_kind buffer =
+  let decode_entry_kind ~off buffer =
     let buffer = Bytes.unsafe_to_string buffer in
     let i0 = 0 in
     let imagic = i0 + Hash.hash_size in
-    Kind.of_magic_exn buffer.[imagic]
+    kind_of_magic ~off buffer.[imagic]
 
-  let decode_entry_len buffer =
-    let buffer = Bytes.unsafe_to_string buffer in
-    let i0 = 0 in
-    let ilength = i0 + Hash.hash_size + 1 in
-    let pos_ref = ref ilength in
-    let suffix_length = Varint.decode_bin buffer pos_ref in
-    let length_length = !pos_ref - ilength in
-    Hash.hash_size + 1 + length_length + suffix_length
+  let decode_entry_header ~off ~read buffer =
+    (decode_entry_kind ~off buffer, decode_entry_len ~off ~read buffer)
 
   let decode_entry dispatcher buffer off =
-    let _ =
+    let read, _ =
       Dispatcher.read_range_exn dispatcher ~off
         ~min_len:min_bytes_needed_to_discover_length
         ~max_len:max_bytes_needed_to_discover_length buffer
     in
-    let kind, len = decode_entry_header buffer in
+    let kind, len = decode_entry_header ~off ~read buffer in
     let _ = Dispatcher.read_exn dispatcher ~off ~len:Hash.hash_size buffer in
     let hash = Bytes.sub_string buffer 0 Hash.hash_size in
     let _ = Dispatcher.read_exn dispatcher ~off ~len buffer in
@@ -98,22 +121,24 @@ module Make (Conf : Irmin_pack.Conf.S) (Schema : Irmin.Schema.Extended) = struct
       min_bytes_needed_to_discover_length + Varint.max_encoded_size
     in
     let buffer = Bytes.create max_bytes_needed_to_discover_length in
-    let _ =
+    let read, _ =
       Dispatcher.read_range_exn dispatcher ~off
         ~min_len:min_bytes_needed_to_discover_length
         ~max_len:max_bytes_needed_to_discover_length buffer
     in
-    decode_entry_len buffer
+    decode_entry_len ~off ~read buffer
 
   let iter_store fm ~on_entry =
     let dispatcher = Dispatcher.v fm |> Errs.raise_if_error in
-    let buffer = Bytes.create (4096 * 4096) in
+    let buffer = Bytes.create max_entry_len in
     let on_entry ~off ~len =
       let _ = Dispatcher.read_exn dispatcher ~off ~len buffer in
-      let kind = decode_entry_kind buffer in
+      let kind = decode_entry_kind ~off buffer in
       let entry =
         match kind with
-        | Inode_v1_unstable | Inode_v1_stable | Commit_v1 -> assert false
+        | (Inode_v1_unstable | Inode_v1_stable | Commit_v1) as kind ->
+            corrupted "the entry at offset %d is a %a, which is not supported"
+              (Int63.to_int off) Kind.pp kind
         | Dangling_parent_commit | Commit_v2 -> `Commit
         | Contents -> `Contents
         | Inode_v2_root | Inode_v2_nonroot -> `Inode
@@ -130,4 +155,16 @@ module Make (Conf : Irmin_pack.Conf.S) (Schema : Irmin.Schema.Extended) = struct
           traverse next_off
     in
     traverse Int63.zero
+
+  (* [run name f] runs the command [f] of the tool [name]. The errors about the
+     store files are printed: the exit code is [1]. *)
+  let run name f =
+    match Errs.catch f with
+    | Ok () -> 0
+    | Error e ->
+        Fmt.epr "%s: %a@." name (Irmin.Type.pp Errs.t) e;
+        1
+    | exception Corrupted msg ->
+        Fmt.epr "%s: %s@." name msg;
+        1
 end

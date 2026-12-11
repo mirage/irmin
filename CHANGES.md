@@ -1,3 +1,24 @@
+## Unreleased
+
+### Fixed
+
+- **irmin-pack**
+  - Opening a store whose control file announces a version older than the
+    control files (or than the volumes, for a volume) fails with
+    `Corrupted_control_file`, instead of an assertion failure (#2454, @balat)
+  - A control file larger than a page is refused with
+    `Corrupted_control_file` before it is read: it was read whole, whatever
+    its size (#2454, @balat)
+
+- **irmin-pack-tools**
+  - `irmin-tezos-explorer`, `irmin-ppcf` and `irmin-ppidx` report the store
+    files which are not valid with a message and the exit code 1, instead of
+    stopping on an exception. `irmin-tezos-explorer parse` also exits with
+    the code 1 when the store cannot be opened (it was 0). An entry longer
+    than 16 MiB is refused with a message, `show` checks the number of
+    entries announced by its index file before allocating them, and it
+    escapes the strings read from the store (#2454, @balat)
+
 ## 3.11.0 (2025-06-19)
 
 ### Added

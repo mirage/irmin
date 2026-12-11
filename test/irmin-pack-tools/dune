@@ -1,0 +1,18 @@
+(executable
+ (name make_store)
+ (modules make_store)
+ (libraries irmin-pack irmin-pack.unix irmin-tezos lwt lwt.unix))
+
+(cram
+ (package irmin-pack-tools)
+ (deps
+  %{exe:make_store.exe}
+  %{bin:irmin-ppcf}
+  %{bin:irmin-ppidx}
+  %{bin:irmin-tezos-explorer}))
+
+(test
+ (name test_store_text)
+ (package irmin-pack-tools)
+ (modules test_store_text)
+ (libraries store_text notty uutf alcotest))
