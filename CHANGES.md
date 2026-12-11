@@ -21,6 +21,20 @@
     it, the `show` command of `irmin-tezos-explorer` only reports an error
     (@balat)
 
+## 3.12.0 (unreleased)
+
+### Fixed
+
+- **irmin-pack**
+  - `traverse_pack_file` (and `irmin-fsck`) failed with `Read_out_of_bounds`
+    on a store whose upper layer is empty, as after the first opening of a
+    store with a lower layer, which moves all its data to the lower layer.
+    The volumes of the lower layer are not traversed yet. So on a store with
+    lower volumes, `irmin-fsck reconstruct-index` and `integrity-check-index
+    --auto-repair` now refuse to run and leave the index untouched, instead
+    of dropping the entries of the lower layer from the index, and
+    `integrity-check-index` reports a partial check (#2457, @balat)
+
 ## 3.11.0 (2025-06-19)
 
 ### Added

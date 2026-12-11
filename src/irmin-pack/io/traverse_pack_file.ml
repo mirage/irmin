@@ -370,19 +370,54 @@ end = struct
     refill_buffer ~from:Int63.zero;
     loop_entries ~buffer_off:0 Int63.zero None
 
+  (* [lower_volumes config] is the number of volumes in the lower layer of the
+     store, read from its control file: [irmin-fsck] never sets
+     [Conf.lower_root]. It is 0 when there is no control file, so that
+     [File_manager.open_ro] reports the error. The control file is read alone,
+     before the index is opened: an in-place reconstruction must still work on
+     a corrupted index. *)
+  let lower_volumes config =
+    let root = Eio.Path.(Conf.fs config / Conf.root config) in
+    let path = Irmin_pack.Layout.V5.control ~root in
+    match
+      Eio.Switch.run (fun sw -> File_manager.Control.read_payload ~sw ~path)
+    with
+    | Ok payload -> payload.Control_file.Payload.Upper.Latest.volume_num
+    | Error (`No_such_file_or_directory _) -> 0
+    | Error e -> Errs.raise_error e
+
   let run_or_test ~initial_buffer_size mode config =
     let always =
       Conf.indexing_strategy config
       |> Irmin_pack.Indexing_strategy.is_minimal
       |> not
     in
+    (* The volumes of the lower layer are not traversed yet. *)
+    let lower_volumes = lower_volumes config in
+    let refuse_with_lower_volumes action =
+      Fmt.failwith
+        "%s is not supported yet on a store with a lower layer: the %d \
+         volume(s) of its lower layer would not be traversed. The index was \
+         not modified."
+        action lower_volumes
+    in
     let iter_pack_entry, finalise, message =
       match mode with
+      (* Refuse the modes that write the index before they touch it. *)
+      | `Reconstruct_index _ when lower_volumes > 0 ->
+          refuse_with_lower_volumes "Reconstructing the index"
+      | `Check_and_fix_index when lower_volumes > 0 ->
+          refuse_with_lower_volumes "Checking and fixing the index"
       | `Reconstruct_index dest ->
           let open Index_reconstructor in
           let v = create ~dest config in
           (iter_pack_entry ~always v, finalise v, "Reconstructing index")
       | `Check_index ->
+          if lower_volumes > 0 then
+            [%log.warn
+              "The %d volume(s) of the lower layer are not traversed: only the \
+               upper layer is checked."
+              lower_volumes];
           let open Index_checker in
           let v = create config in
           (iter_pack_entry ~always v, finalise v, "Checking index")
@@ -418,6 +453,12 @@ end = struct
       Fmt.pf fmt "Store statistics:@,  @[<v 0>%a@]" Stats.pp stats
     in
     match missing_hash with
+    | None when lower_volumes > 0 ->
+        [%log.app
+          "%a in %a: no missing entry in the upper layer, but the %d volume(s) \
+           of the lower layer were not checked. %t"
+            Fmt.(styled `Yellow string)
+            "Partial check" Mtime.Span.pp run_duration lower_volumes store_stats]
     | None ->
         [%log.app
           "%a in %a. %t"
