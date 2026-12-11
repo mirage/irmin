@@ -1,3 +1,24 @@
+## Unreleased
+
+### Added
+
+- **irmin**
+  - `Irmin_unix.Rusage`, the resource usage of the current process, which
+    also builds on Windows. `maxrss` is in kibibytes on Linux, the BSDs,
+    macOS and Windows (#2462, @balat)
+
+### Changed
+
+- **irmin-pack**
+  - Use `Irmin_unix.Rusage` instead of the `rusage` package, which does not
+    build on Windows. On macOS, the `maxrss` of the GC stats is now in
+    kibibytes (bytes divided by 1024) instead of kilobytes (divided by
+    1000) (#2462, @balat)
+- **irmin-test**
+  - `irmin-test.bench` uses `Irmin_unix.Rusage` instead of its own
+    `getrusage` stubs, so `irmin-test` builds on Windows. Its `maxrss`
+    metric is in MiB on every system, as its unit says (#2462, @balat)
+
 ## 3.11.0 (2025-06-19)
 
 ### Added

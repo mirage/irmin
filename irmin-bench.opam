@@ -31,7 +31,6 @@ depends: [
   "mtime"        {>= "2.0.0"}
   "ppx_deriving"
   "alcotest"     {with-test}
-  "rusage"
   "uutf"
   "uucp"
   "printbox"     {>= "0.6"}

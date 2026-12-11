@@ -27,6 +27,7 @@ let suite =
     ("node", Test_node.suite |> lift_suite_to_lwt);
     ("hash", Test_hash.suite);
     ("conf", Test_conf.suite);
+    ("rusage", Test_rusage.suite |> lift_suite_to_lwt);
   ]
 
 let () =

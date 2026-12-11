@@ -18,12 +18,9 @@
   (backend bisect_ppx)))
 
 (library
- (foreign_stubs
-  (language c)
-  (names rusage_stubs))
  (name irmin_bench)
  (public_name irmin-test.bench)
- (modules Irmin_bench Rusage)
+ (modules Irmin_bench)
  (libraries
   fmt.tty
   fmt.cli
@@ -35,6 +32,7 @@
   lwt.unix
   metrics
   metrics-unix
+  irmin.unix
   irmin-test)
  (instrumentation
   (backend bisect_ppx)))
