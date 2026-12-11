@@ -399,6 +399,38 @@ module Pack = struct
     test t.pack >>= fun () ->
     Context.close_pack t >>= fun () -> Context.close_pack t'
 
+  let test_entry_too_long () =
+    let append (t : Context.t) x =
+      Pack.unsafe_append ~ensure_unique:true ~overcommit:false t.pack
+        (sha1_contents x) x
+    in
+    (* The length of the entry of 200 bytes of contents *)
+    let* t = Context.get_rw_pack () in
+    let length = Pack.get_length t.pack (append t (String.make 200 'a')) in
+    let* () = Context.close_pack t in
+    let* t = Context.get_rw_pack ~max_entry_length:(length - 1) () in
+    let k1 = append t "foo" in
+    (match append t (String.make 200 'b') with
+    | _ -> Alcotest.fail "An entry longer than the limit was written"
+    | exception Invalid_argument _ -> ());
+    let k2 = append t "bar" in
+    (* Nothing was written by the refused append. *)
+    Alcotest.(check int63)
+      "offset after the refused entry"
+      Int63.(
+        add (Pack.get_offset t.pack k1) (of_int (Pack.get_length t.pack k1)))
+      (Pack.get_offset t.pack k2);
+    let* y2 = Pack.find t.pack k2 in
+    Alcotest.(check (option string)) "bar" (Some "bar") y2;
+    let* () = Context.close_pack t in
+    (* An entry as long as the limit is written. *)
+    let* t = Context.get_rw_pack ~max_entry_length:length () in
+    let x3 = String.make 200 'c' in
+    let k3 = append t x3 in
+    let* y3 = Pack.find t.pack k3 in
+    Alcotest.(check (option string)) "x3" (Some x3) y3;
+    Context.close_pack t
+
   let tests =
     [
       Alcotest_lwt.test_case "pack" `Quick (fun _switch () -> test_pack ());
@@ -412,6 +444,8 @@ module Pack = struct
         (fun _switch () -> readonly_reload_index_flush ());
       Alcotest_lwt.test_case "readonly find, index flush" `Quick
         (fun _switch () -> readonly_find_index_flush ());
+      Alcotest_lwt.test_case "entry too long" `Quick (fun _switch () ->
+          test_entry_too_long ());
     ]
 end
 

@@ -43,6 +43,19 @@ module type S = sig
     hash ->
     t Irmin.Type.encode_bin
 
+  val prepare_encode_bin :
+    dict:(string -> int option) ->
+    offset_of_key:(key -> int63 option) ->
+    hash ->
+    t ->
+    int * ((string -> unit) -> unit)
+  (** [prepare_encode_bin ~dict ~offset_of_key hash v] is [(length, encode)]:
+      [encode f] gives to [f] the bytes of
+      [encode_bin ~dict ~offset_of_key hash v f], [length] bytes in all. The
+      length is computed without encoding [v] when the sizers of its type can do
+      it. Otherwise [v] is encoded once, in a buffer, which [encode] gives to
+      [f]. [dict] is only called by [prepare_encode_bin]. *)
+
   val decode_bin :
     dict:(int -> string option) ->
     key_of_offset:(int63 -> key) ->

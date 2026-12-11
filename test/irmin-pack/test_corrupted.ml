@@ -368,6 +368,137 @@ let test_index_failure () =
         (fun () -> Store.Commit.of_hash repo hash))
     (fun () -> Store.Repo.close repo)
 
+(* The length of the entries written is checked before anything is written:
+   an entry is written when the limit is its exact length, and refused when
+   the limit is one byte shorter. *)
+let test_write_max_entry_length () =
+  let info () =
+    Store.Info.v ~author:"author" ~message:(String.make 1_000 'm') 0L
+  in
+  (* One contents, an inode with steps in the dictionary or not, and a
+     commit, written in this order in a fresh store: their keys *)
+  let write ?max_entry_length () =
+    rm_dir root;
+    let* repo = Store.Repo.v (config ~fresh:true ?max_entry_length root) in
+    Lwt.finalize
+      (fun () ->
+        let* store = Store.main repo in
+        let* tree =
+          Lwt_list.fold_left_s
+            (fun tree step -> Store.Tree.add tree [ step ] "x")
+            (Store.Tree.empty ())
+            ("abcdef" :: List.init 30 string_of_int)
+        in
+        let* () = Store.set_tree_exn ~info store [] tree in
+        let* commit = Store.Head.get store in
+        let tree = Store.Commit.tree commit in
+        let+ contents = Store.Tree.find_tree tree [ "0" ] in
+        let contents_key =
+          match Option.bind contents Store.Tree.key with
+          | Some (`Contents (key, _)) -> key
+          | Some (`Node _) | None -> Alcotest.fail "no contents key"
+        in
+        let node_key =
+          match Store.Tree.key tree with
+          | Some (`Node key) -> key
+          | Some (`Contents _) | None -> Alcotest.fail "no node key"
+        in
+        (contents_key, node_key, Store.Commit.key commit))
+      (fun () -> Store.Repo.close repo)
+  in
+  let* contents_key, node_key, commit_key = write () in
+  let length key =
+    let _, _, length = direct_key key in
+    length
+  in
+  let contents = length contents_key
+  and node = length node_key
+  and commit = length commit_key in
+  if not (contents < node && node < commit) then
+    Alcotest.failf "lengths %d, %d, %d" contents node commit;
+  (* [refused ~limit length] checks that an entry of [length] bytes is
+     refused by a store whose limit is [limit]. *)
+  let refused ~limit length =
+    check_raises
+      (Fmt.str "entry of %d bytes, limit %d" length limit)
+      (function
+        | Invalid_argument msg ->
+            contains
+              ~sub:(Fmt.str "length %d is longer than %d" length limit)
+              msg
+        | _ -> false)
+      (fun () -> write ~max_entry_length:limit ())
+  in
+  let* () = refused ~limit:(contents - 1) contents in
+  let* () = refused ~limit:contents node in
+  let* () = refused ~limit:(node - 1) node in
+  let* () = refused ~limit:node commit in
+  let* () = refused ~limit:(commit - 1) commit in
+  let+ _ = write ~max_entry_length:commit () in
+  ()
+
+(* Contents whose length is only known by encoding them. *)
+module Unsized_contents = struct
+  type t = string
+
+  let t =
+    let encode_bin = Irmin.Type.(unstage (encode_bin string))
+    and decode_bin = Irmin.Type.(unstage (decode_bin string)) in
+    let of_encoding buf off =
+      let pos = ref off in
+      let _ = decode_bin buf pos in
+      !pos - off
+    in
+    Irmin.Type.like
+      ~bin:
+        (encode_bin, decode_bin, Irmin.Type.Size.custom_dynamic ~of_encoding ())
+      Irmin.Type.string
+
+  let merge = Irmin.Merge.(option (idempotent t))
+end
+
+module Store_with_unsized_contents = struct
+  module Maker = Irmin_pack_unix.Maker (Conf)
+
+  include Maker.Make (struct
+    include Schema
+    module Contents = Unsized_contents
+  end)
+end
+
+(* The length of contents whose size is unknown is checked too. *)
+let test_write_max_entry_length_unsized () =
+  let module S = Store_with_unsized_contents in
+  let write ?max_entry_length () =
+    rm_dir root;
+    let* repo = S.Repo.v (config ~fresh:true ?max_entry_length root) in
+    Lwt.finalize
+      (fun () ->
+        let* store = S.main repo in
+        let* () =
+          S.set_exn
+            ~info:(fun () -> S.Info.empty)
+            store [ "a" ] (String.make 200 'x')
+        in
+        let+ tree = S.get_tree store [ "a" ] in
+        match S.Tree.key tree with
+        | Some (`Contents (key, _)) -> key
+        | Some (`Node _) | None -> Alcotest.fail "no contents key")
+      (fun () -> S.Repo.close repo)
+  in
+  let* key = write () in
+  let _, _, length = direct_key key in
+  let* () =
+    check_raises "unsized contents"
+      (function
+        | Invalid_argument msg ->
+            contains ~sub:(Fmt.str "length %d is longer" length) msg
+        | _ -> false)
+      (fun () -> write ~max_entry_length:(length - 1) ())
+  in
+  let+ _ = write ~max_entry_length:length () in
+  ()
+
 (* The steps of an inode can be in the dictionary: an unknown entry of the
    dictionary is a corruption. *)
 let test_corrupted_inode () =
@@ -419,4 +550,8 @@ let tests =
         test_max_entry_length);
     Alcotest_lwt.test_case "GC and max entry length" `Quick (fun _switch ->
         test_gc_max_entry_length);
+    Alcotest_lwt.test_case "Write and max entry length" `Quick (fun _switch ->
+        test_write_max_entry_length);
+    Alcotest_lwt.test_case "Write unsized contents and max entry length" `Quick
+      (fun _switch -> test_write_max_entry_length_unsized);
   ]
