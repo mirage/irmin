@@ -52,6 +52,13 @@ module type S = sig
     | `Check_and_fix_index ] ->
     Irmin.config ->
     unit
+  (** [traverse_pack_file mode config] walks the pack entries of the store at
+      [config] to reconstruct, check, or check and fix its index.
+
+      The volumes of the lower layer are not traversed yet. On a store with
+      lower volumes, [`Reconstruct_index] and [`Check_and_fix_index] raise
+      [Failure] without modifying the index, and [`Check_index] only checks the
+      upper layer, and says so. *)
 
   val test_traverse_pack_file :
     [ `Reconstruct_index of [ `In_place | `Output of string ]
