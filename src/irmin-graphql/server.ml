@@ -97,12 +97,19 @@ struct
     let coerce t = `String (Irmin.Type.to_string T.t t) in
     Schema.scalar T.name ~doc:T.name ~coerce
 
-  let arg_typ =
+  (* [checked_arg_typ ~is_valid] is [arg_typ], but it also rejects the values
+     that are not [is_valid]. *)
+  let checked_arg_typ ~is_valid =
     let coerce = function
-      | `String s -> of_irmin_result (Irmin.Type.of_string T.t s)
+      | `String s -> (
+          match of_irmin_result (Irmin.Type.of_string T.t s) with
+          | Ok v when not (is_valid v) -> Error ("Invalid " ^ T.name)
+          | r -> r)
       | _ -> Error "Invalid input value"
     in
     Schema.Arg.scalar T.name ~doc:T.name ~coerce
+
+  let arg_typ = checked_arg_typ ~is_valid:(fun _ -> true)
 end
 
 module Default_types (S : Irmin.Generic_key.S) = struct
@@ -130,11 +137,16 @@ module Default_types (S : Irmin.Generic_key.S) = struct
     let name = "Hash"
   end)
 
-  module Branch = Default_type (struct
-    include S.Branch
+  module Branch = struct
+    include Default_type (struct
+      include S.Branch
 
-    let name = "BranchName"
-  end)
+      let name = "BranchName"
+    end)
+
+    (* [Store.of_branch] raises [Invalid_argument] on an invalid name. *)
+    let arg_typ = checked_arg_typ ~is_valid:S.Branch.is_valid
+  end
 
   module Commit_key = Default_type (struct
     type t = S.commit_key

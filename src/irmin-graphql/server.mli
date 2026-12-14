@@ -73,7 +73,13 @@ module type CUSTOM_TYPES = sig
   module Metadata : CUSTOM_TYPE with type t := metadata
   module Contents : CUSTOM_TYPE with type t := contents
   module Hash : CUSTOM_TYPE with type t := hash
+
   module Branch : CUSTOM_TYPE with type t := branch
+  (** [Branch.arg_typ] must reject the names that are not valid branch names
+      ([Store.Branch.is_valid] is [false]), as {!Default_types} does. The server
+      passes the names to [Store.of_branch], which raises [Invalid_argument] on
+      them. *)
+
   module Commit_key : CUSTOM_TYPE with type t := commit_key
   module Contents_key : CUSTOM_TYPE with type t := contents_key
   module Node_key : CUSTOM_TYPE with type t := node_key

@@ -393,6 +393,37 @@ let test_merge_with_branch_unknown_branch _store =
   in
   check_mutation_error ~mutation:"merge_with_branch" m
 
+(** [contains ~sub s] is [true] if [sub] occurs in [s]. *)
+let contains ~sub s =
+  let n = String.length sub in
+  let rec aux i =
+    i + n <= String.length s && (String.sub s i n = sub || aux (i + 1))
+  in
+  aux 0
+
+(** [check_invalid_branch_name ~arg query] sends [query] and checks that the
+    server rejects its argument [arg] as an invalid [BranchName]. *)
+let check_invalid_branch_name ~arg query =
+  match Lwt_eio.run_lwt @@ fun () -> send_query (string_of_query query) with
+  | Ok body -> Alcotest.failf "Expected an error, got: %s" body
+  | Error (`Msg e) ->
+      let expected = Printf.sprintf "Argument `%s` of type `BranchName`" arg in
+      if not (contains ~sub:expected e) then
+        Alcotest.failf "Expected an invalid branch name, got: %s" e
+
+let test_invalid_branch_name _store =
+  let bad = string "a b" in
+  let m =
+    mutation
+    @@ func "set"
+         ~params:
+           [ ("branch", bad); ("path", string "a"); ("value", string "v") ]
+    @@ field "hash"
+  in
+  check_invalid_branch_name ~arg:"branch" m;
+  let q = query @@ func "branch" ~params:[ ("name", bad) ] @@ field "name" in
+  check_invalid_branch_name ~arg:"name" q
+
 let suite store =
   let test_case : string -> test_case -> unit Alcotest.test_case =
    fun name f -> Alcotest.test_case name `Quick (fun () -> f store)
@@ -416,6 +447,7 @@ let suite store =
         test_case "revert-unknown-commit" test_revert_unknown_commit;
         test_case "merge_with_branch-unknown-branch"
           test_merge_with_branch_unknown_branch;
+        test_case "invalid-branch-name" test_invalid_branch_name;
       ] );
   ]
 

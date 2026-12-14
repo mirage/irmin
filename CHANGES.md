@@ -33,6 +33,8 @@
     instead of `null` (#2466, @balat)
   - The `merge_with_branch` mutation returns an error when the `from` branch
     does not exist, instead of an HTTP 500 error (#2466, @balat)
+  - Reject an invalid branch name with a GraphQL error, instead of an HTTP
+    500 error (#2466, @balat)
 
 ## 3.11.0 (2025-06-19)
 
