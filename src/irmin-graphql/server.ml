@@ -512,6 +512,13 @@ struct
   let err_conflict e =
     Lwt.return (Error (Irmin.Type.to_string Irmin.Merge.conflict_t e))
 
+  (* [merge_commit t ~info ?max_depth ?n c] merges [c] into [t] and returns
+     the new head of [t], or the conflict as an error. *)
+  let merge_commit t ~info ?max_depth ?n c =
+    Store.merge_with_commit t c ~info ?max_depth ?n >>= function
+    | Ok () -> Store.Head.find t >|= Result.ok
+    | Error e -> err_conflict e
+
   let remote s =
     match Config.remote with
     | Some _ ->
@@ -814,9 +821,11 @@ struct
           ~resolve:(fun _ _src into from i max_depth n ->
             let* t = mk_branch s into in
             let* info, _, _, _ = txn_args s i in
-            Store.merge_with_branch t from ~info ?max_depth ?n >>= function
-            | Ok () -> Store.Head.find t >|= Result.ok
-            | Error e -> err_conflict e);
+            (* Like [Store.merge_with_branch], but return an error instead of
+               raising [Invalid_argument] when [from] does not exist. *)
+            Store.Branch.find s from >>= function
+            | Some from -> merge_commit t ~info ?max_depth ?n from
+            | None -> Lwt.return (Error "invalid branch"));
         io_field "merge_with_commit"
           ~doc:"Merge a branch with a specific commit" ~typ:store_schema.commit
           ~args:
@@ -832,10 +841,7 @@ struct
             let* t = mk_branch s into in
             let* info, _, _, _ = txn_args s i in
             Store.Commit.of_hash (Store.repo t) from >>= function
-            | Some from -> (
-                Store.merge_with_commit t from ~info ?max_depth ?n >>= function
-                | Ok _ -> Store.Head.find t >|= Result.ok
-                | Error e -> err_conflict e)
+            | Some from -> merge_commit t ~info ?max_depth ?n from
             | None -> Lwt.return (Error "invalid hash"));
         io_field "revert" ~doc:"Revert to a previous commit"
           ~typ:store_schema.commit

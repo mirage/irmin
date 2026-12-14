@@ -381,6 +381,18 @@ let test_revert_unknown_commit _store =
   in
   check_mutation_error ~mutation:"revert" m
 
+let test_merge_with_branch_unknown_branch _store =
+  let m =
+    mutation
+    @@ func "merge_with_branch"
+         ~params:
+           [
+             ("branch", string "merge-into"); ("from", string "no-such-branch");
+           ]
+    @@ field "hash"
+  in
+  check_mutation_error ~mutation:"merge_with_branch" m
+
 let suite store =
   let test_case : string -> test_case -> unit Alcotest_lwt.test_case =
    fun name f -> Alcotest_lwt.test_case name `Quick (fun _ () -> f store)
@@ -402,6 +414,8 @@ let suite store =
         test_case "revert" test_revert;
         test_case "merge_with_branch-conflict" test_merge_with_branch_conflict;
         test_case "revert-unknown-commit" test_revert_unknown_commit;
+        test_case "merge_with_branch-unknown-branch"
+          test_merge_with_branch_unknown_branch;
       ] );
   ]
 
