@@ -35,6 +35,8 @@
     does not exist, instead of an HTTP 500 error (#2466, @balat)
   - Reject an invalid branch name with a GraphQL error, instead of an HTTP
     500 error (#2466, @balat)
+  - The `lcas` and `last_modified` fields return an empty list on a branch
+    with no head, instead of an HTTP 500 error (#2466, @balat)
 
 ## 3.11.0 (2025-06-19)
 

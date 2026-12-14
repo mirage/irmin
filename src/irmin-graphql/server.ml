@@ -232,6 +232,14 @@ struct
     | Some b -> Store.of_branch repo b
     | None -> Store.main repo
 
+  (* [with_head t ~empty f] is [f] applied to a store fixed at the head of [t],
+     or [empty] if [t] has no head. [Store.Head.get] raises [Invalid_argument]
+     on a branch with no head. *)
+  let with_head t ~empty f =
+    match Store.Head.find t with
+    | None -> empty
+    | Some head -> f (Store.of_commit head)
+
   let rec concat_path a b =
     match Store.Path.decons a with
     | None -> b
@@ -460,7 +468,8 @@ struct
                     ~args:[] ~typ:(non_null t.tree) ~resolve:(fun _ (t, _) ->
                       let tree = Store.tree t in
                       (tree, Store.Path.empty));
-                  field "last_modified" ~doc:"Get last commit"
+                  field "last_modified"
+                    ~doc:"Get last commit, empty on a branch with no head"
                     ~typ:(non_null (list (non_null t.commit)))
                     ~args:
                       Arg.
@@ -472,9 +481,12 @@ struct
                             ~typ:int;
                         ]
                     ~resolve:(fun _ (t, _) path depth n ->
-                      Store.last_modified ?depth ?n t path);
+                      with_head t ~empty:[] (fun t ->
+                          Store.last_modified ?depth ?n t path));
                   io_field "lcas"
-                    ~doc:"Lowest common ancestor between two commits"
+                    ~doc:
+                      "Lowest common ancestor between two commits, empty on a \
+                       branch with no head"
                     ~typ:(non_null (list (non_null t.commit)))
                     ~args:
                       Arg.
@@ -486,6 +498,7 @@ struct
                       Lwt_eio.run_eio @@ fun () ->
                       match Store.Commit.of_hash (Store.repo t) commit with
                       | Some commit -> (
+                          with_head t ~empty:(Ok []) @@ fun t ->
                           match Store.lcas_with_commit t commit with
                           | Ok lcas -> Ok lcas
                           | Error e ->
