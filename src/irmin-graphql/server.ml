@@ -96,12 +96,19 @@ struct
     let coerce t = `String (Irmin.Type.to_string T.t t) in
     Schema.scalar T.name ~coerce
 
-  let arg_typ =
+  (* [checked_arg_typ ~is_valid] is [arg_typ], but it also rejects the values
+     that are not [is_valid]. *)
+  let checked_arg_typ ~is_valid =
     let coerce = function
-      | `String s -> of_irmin_result (Irmin.Type.of_string T.t s)
+      | `String s -> (
+          match of_irmin_result (Irmin.Type.of_string T.t s) with
+          | Ok v when not (is_valid v) -> Error ("Invalid " ^ T.name)
+          | r -> r)
       | _ -> Error "Invalid input value"
     in
     Schema.Arg.scalar T.name ~coerce
+
+  let arg_typ = checked_arg_typ ~is_valid:(fun _ -> true)
 end
 
 module Default_types (S : Irmin.Generic_key.S) = struct
@@ -129,11 +136,16 @@ module Default_types (S : Irmin.Generic_key.S) = struct
     let name = "Hash"
   end)
 
-  module Branch = Default_type (struct
-    include S.Branch
+  module Branch = struct
+    include Default_type (struct
+      include S.Branch
 
-    let name = "BranchName"
-  end)
+      let name = "BranchName"
+    end)
+
+    (* [Store.of_branch] raises [Invalid_argument] on an invalid name. *)
+    let arg_typ = checked_arg_typ ~is_valid:S.Branch.is_valid
+  end
 
   module Commit_key = Default_type (struct
     type t = S.commit_key
@@ -220,6 +232,14 @@ struct
   let mk_branch repo = function
     | Some b -> Store.of_branch repo b
     | None -> Store.main repo
+
+  (* [with_head t ~empty f] is [f] applied to a store fixed at the head of [t],
+     or [empty] if [t] has no head. [Store.Head.get] raises [Invalid_argument]
+     on a branch with no head. *)
+  let with_head t ~empty f =
+    Store.Head.find t >>= function
+    | None -> Lwt.return empty
+    | Some head -> Store.of_commit head >>= f
 
   let rec concat_path a b =
     match Store.Path.decons a with
@@ -420,13 +440,15 @@ struct
                           arg "n" ~typ:int;
                         ]
                     ~resolve:(fun _ (t, _) path depth n ->
-                      Store.last_modified ?depth ?n t path >|= Result.ok);
+                      with_head t ~empty:(Ok []) (fun t ->
+                          Store.last_modified ?depth ?n t path >|= Result.ok));
                   io_field "lcas"
                     ~typ:(non_null (list (non_null t.commit)))
                     ~args:Arg.[ arg "commit" ~typ:(non_null Input.hash) ]
                     ~resolve:(fun _ (t, _) commit ->
                       Store.Commit.of_hash (Store.repo t) commit >>= function
                       | Some commit -> (
+                          with_head t ~empty:(Ok []) @@ fun t ->
                           Store.lcas_with_commit t commit >>= function
                           | Ok lcas -> Lwt.return (Ok lcas)
                           | Error e ->
@@ -508,6 +530,16 @@ struct
 
   let err_write e =
     Lwt.return (Error (Irmin.Type.to_string Store.write_error_t e))
+
+  let err_conflict e =
+    Lwt.return (Error (Irmin.Type.to_string Irmin.Merge.conflict_t e))
+
+  (* [merge_commit t ~info ?max_depth ?n c] merges [c] into [t] and returns
+     the new head of [t], or the conflict as an error. *)
+  let merge_commit t ~info ?max_depth ?n c =
+    Store.merge_with_commit t c ~info ?max_depth ?n >>= function
+    | Ok () -> Store.Head.find t >|= Result.ok
+    | Error e -> err_conflict e
 
   let remote s =
     match Config.remote with
@@ -811,8 +843,11 @@ struct
           ~resolve:(fun _ _src into from i max_depth n ->
             let* t = mk_branch s into in
             let* info, _, _, _ = txn_args s i in
-            let* _ = Store.merge_with_branch t from ~info ?max_depth ?n in
-            Store.Head.find t >|= Result.ok);
+            (* Like [Store.merge_with_branch], but return an error instead of
+               raising [Invalid_argument] when [from] does not exist. *)
+            Store.Branch.find s from >>= function
+            | Some from -> merge_commit t ~info ?max_depth ?n from
+            | None -> Lwt.return (Error "invalid branch"));
         io_field "merge_with_commit"
           ~doc:"Merge a branch with a specific commit" ~typ:store_schema.commit
           ~args:
@@ -828,12 +863,7 @@ struct
             let* t = mk_branch s into in
             let* info, _, _, _ = txn_args s i in
             Store.Commit.of_hash (Store.repo t) from >>= function
-            | Some from -> (
-                Store.merge_with_commit t from ~info ?max_depth ?n >>= function
-                | Ok _ -> Store.Head.find t >|= Result.ok
-                | Error e ->
-                    Lwt.return
-                      (Error (Irmin.Type.to_string Irmin.Merge.conflict_t e)))
+            | Some from -> merge_commit t ~info ?max_depth ?n from
             | None -> Lwt.return (Error "invalid hash"));
         io_field "revert" ~doc:"Revert to a previous commit"
           ~typ:store_schema.commit
@@ -848,7 +878,7 @@ struct
             | Some commit ->
                 let* t = mk_branch s branch in
                 Store.Head.set t commit >|= fun () -> Ok (Some commit)
-            | None -> Lwt.return (Ok None));
+            | None -> Lwt.return (Error "invalid hash"));
       ]
 
   let diff =

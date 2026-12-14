@@ -320,6 +320,154 @@ let test_revert store =
   in
   Alcotest.(check string) "parent is new head" parent_s new_hash
 
+(** [check_mutation_error ~mutation query] sends [query] and checks that the
+    GraphQL response reports an error for [mutation] and no result. *)
+let check_mutation_error ~mutation query =
+  let+ res = send_query (string_of_query query) in
+  let body =
+    match res with Ok body -> body | Error (`Msg e) -> Alcotest.fail e
+  in
+  let json = Json.from_string body in
+  match Json.member "errors" json with
+  | `Null -> Alcotest.failf "Expected an error, got: %s" body
+  | errors ->
+      let paths =
+        Json.to_list errors
+        |> List.map (fun e -> Json.member "path" e |> Json.to_list)
+      in
+      Alcotest.(check (list (list yojson)))
+        "Error on the mutation"
+        [ [ `String mutation ] ]
+        paths;
+      Alcotest.(check yojson)
+        "No result" `Null
+        (Json.member "data" json |> Json.member mutation)
+
+(* Both branches change the same value, so merging one into the other
+   conflicts: the mutation must report an error, not the current head. *)
+let test_merge_with_branch_conflict store =
+  let repo = Store.repo store in
+  let info () = Store.Info.v 0L in
+  let path = [ "merge"; "conflict" ] in
+  let* into = Store.of_branch repo "merge-into" in
+  let* () = Store.set_exn into path "base" ~info in
+  let* from = Store.clone ~src:into ~dst:"merge-from" in
+  let* () = Store.set_exn into path "into" ~info in
+  let* () = Store.set_exn from path "from" ~info in
+  let* head_before = Store.Head.get into in
+  let m =
+    mutation
+    @@ func "merge_with_branch"
+         ~params:
+           [ ("branch", string "merge-into"); ("from", string "merge-from") ]
+    @@ field "hash"
+  in
+  let* () = check_mutation_error ~mutation:"merge_with_branch" m in
+  let* head_after = Store.Head.get into in
+  let hash c = Store.Commit.hash c |> Irmin.Type.to_string Store.hash_t in
+  Alcotest.(check string)
+    "Head unchanged by the failed merge" (hash head_before) (hash head_after);
+  let* () = Store.Branch.remove repo "merge-into" in
+  Store.Branch.remove repo "merge-from"
+
+let test_revert_unknown_commit _store =
+  let unknown =
+    Store.Contents.hash "not a commit" |> Irmin.Type.to_string Store.hash_t
+  in
+  let m =
+    mutation
+    @@ func "revert" ~params:[ ("commit", string unknown) ]
+    @@ field "hash"
+  in
+  check_mutation_error ~mutation:"revert" m
+
+let test_merge_with_branch_unknown_branch _store =
+  let m =
+    mutation
+    @@ func "merge_with_branch"
+         ~params:
+           [
+             ("branch", string "merge-into"); ("from", string "no-such-branch");
+           ]
+    @@ field "hash"
+  in
+  check_mutation_error ~mutation:"merge_with_branch" m
+
+(** [contains ~sub s] is [true] if [sub] occurs in [s]. *)
+let contains ~sub s =
+  let n = String.length sub in
+  let rec aux i =
+    i + n <= String.length s && (String.sub s i n = sub || aux (i + 1))
+  in
+  aux 0
+
+(** [check_invalid_branch_name ~arg query] sends [query] and checks that the
+    server rejects its argument [arg] as an invalid [BranchName]. *)
+let check_invalid_branch_name ~arg query =
+  let+ res = send_query (string_of_query query) in
+  match res with
+  | Ok body -> Alcotest.failf "Expected an error, got: %s" body
+  | Error (`Msg e) ->
+      let expected = Printf.sprintf "Argument `%s` of type `BranchName`" arg in
+      if not (contains ~sub:expected e) then
+        Alcotest.failf "Expected an invalid branch name, got: %s" e
+
+let test_invalid_branch_name _store =
+  let bad = string "a b" in
+  let m =
+    mutation
+    @@ func "set"
+         ~params:
+           [ ("branch", bad); ("path", string "a"); ("value", string "v") ]
+    @@ field "hash"
+  in
+  let* () = check_invalid_branch_name ~arg:"branch" m in
+  let q = query @@ func "branch" ~params:[ ("name", bad) ] @@ field "name" in
+  check_invalid_branch_name ~arg:"name" q
+
+(* A branch with no head has no commits, so [lcas] and [last_modified] return
+   empty lists. *)
+let test_branch_without_head store =
+  let repo = Store.repo store in
+  let* src = Store.of_branch repo "lcas-src" in
+  let* () = Store.set_exn src [ "a" ] "v" ~info:Store.Info.none in
+  let* head = Store.Head.get src in
+  let* () = Store.Branch.remove repo "lcas-src" in
+  let hash = Store.Commit.hash head |> Irmin.Type.to_string Store.hash_t in
+  let q =
+    query
+    @@ func "branch" ~params:[ ("name", string "no-head") ]
+    @@ list
+         [
+           func "lcas" ~params:[ ("commit", string hash) ] (field "hash");
+           func "last_modified" ~params:[ ("path", string "a") ] (field "hash");
+         ]
+  in
+  let+ result = exec q Json.to_assoc in
+  Alcotest.(check (list (pair string yojson)))
+    "Empty lists"
+    [ ("lcas", `List []); ("last_modified", `List []) ]
+    result
+
+(* The [lcas] of the head of a branch and one of its ancestors is that
+   ancestor. *)
+let test_lcas_with_ancestor store =
+  let repo = Store.repo store in
+  let* t = Store.of_branch repo "lcas-head" in
+  let* () = Store.set_exn t [ "a" ] "1" ~info:Store.Info.none in
+  let* ancestor = Store.Head.get t in
+  let* () = Store.set_exn t [ "a" ] "2" ~info:Store.Info.none in
+  let hash = Store.Commit.hash ancestor |> Irmin.Type.to_string Store.hash_t in
+  let q =
+    query
+    @@ func "branch" ~params:[ ("name", string "lcas-head") ]
+    @@ func "lcas" ~params:[ ("commit", string hash) ]
+    @@ field "hash"
+  in
+  let* lcas = exec q Json.(fun l -> to_list l |> List.map to_string) in
+  Alcotest.(check (list string)) "The ancestor" [ hash ] lcas;
+  Store.Branch.remove repo "lcas-head"
+
 let suite store =
   let test_case : string -> test_case -> unit Alcotest_lwt.test_case =
    fun name f -> Alcotest_lwt.test_case name `Quick (fun _ () -> f store)
@@ -339,6 +487,13 @@ let suite store =
         test_case "remove" test_remove;
         test_case "branches" test_branch_list;
         test_case "revert" test_revert;
+        test_case "merge_with_branch-conflict" test_merge_with_branch_conflict;
+        test_case "revert-unknown-commit" test_revert_unknown_commit;
+        test_case "merge_with_branch-unknown-branch"
+          test_merge_with_branch_unknown_branch;
+        test_case "invalid-branch-name" test_invalid_branch_name;
+        test_case "branch-without-head" test_branch_without_head;
+        test_case "lcas-with-ancestor" test_lcas_with_ancestor;
       ] );
   ]
 
