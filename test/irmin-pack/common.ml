@@ -73,6 +73,14 @@ module Contents = struct
     let _, _, v = decode_triple x pos_ref in
     v
 
+  let size_of_triple = Irmin.Type.(unstage (size_of (triple H.t char t)))
+
+  let prepare_encode_bin ~dict:_ ~offset_of_key:_ k x =
+    let v = (k, magic, x) in
+    match size_of_triple v with
+    | Some length -> (length, encode_triple v)
+    | None -> Alcotest.fail "contents of unknown size"
+
   let decode_bin_length =
     match Irmin.Type.(Size.of_encoding (triple H.t char t)) with
     | Dynamic f -> f
@@ -123,8 +131,8 @@ struct
   type d = { name : string; fm : File_manager.t; dict : Dict.t }
 
   (* TODO : test the indexing_strategy minimal. *)
-  let config ~readonly ~fresh name =
-    Irmin_pack.Conf.init ~fresh ~readonly
+  let config ?max_entry_length ~readonly ~fresh name =
+    Irmin_pack.Conf.init ~fresh ~readonly ?max_entry_length
       ~indexing_strategy:Irmin_pack.Indexing_strategy.always ~lru_size:0 name
 
   (* TODO : remove duplication with irmin_pack/ext.ml *)
@@ -155,9 +163,9 @@ struct
     dict : Pack.dict;
   }
 
-  let create ~readonly ~fresh name =
+  let create ?max_entry_length ~readonly ~fresh name =
     let f = ref (fun () -> ()) in
-    let config = config ~readonly ~fresh name in
+    let config = config ?max_entry_length ~readonly ~fresh name in
     let fm = get_fm config in
     let dispatcher = Dispatcher.v fm |> Errs.raise_if_error in
     (* open the index created by the fm. *)
@@ -168,9 +176,9 @@ struct
     (f := fun () -> File_manager.flush fm |> Errs.raise_if_error);
     { name; index; pack; dict; fm } |> Lwt.return
 
-  let get_rw_pack () =
+  let get_rw_pack ?max_entry_length () =
     let name = fresh_name "" in
-    create ~readonly:false ~fresh:true name
+    create ?max_entry_length ~readonly:false ~fresh:true name
 
   let get_ro_pack name = create ~readonly:true ~fresh:false name
   let reopen_rw name = create ~readonly:false ~fresh:false name

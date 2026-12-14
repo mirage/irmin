@@ -30,8 +30,10 @@ end
 
 let check_key = Alcotest.check_repr Key.t
 
-let config ?(readonly = false) ?(fresh = true) ~indexing_strategy root =
-  Irmin_pack.config ~readonly ?index_log_size ~fresh ~indexing_strategy root
+let config ?(readonly = false) ?(fresh = true) ?max_entry_length
+    ~indexing_strategy root =
+  Irmin_pack.config ~readonly ?index_log_size ?max_entry_length ~fresh
+    ~indexing_strategy root
 
 let info = S.Info.empty
 
@@ -297,6 +299,104 @@ let test_export_import_reexport () =
   Alcotest.(check (option string)) "find blob" (Some "x") got;
   S.Repo.close repo_export
 
+(* The entries read by an export are checked before being used: an invalid
+   length, an entry which is not an inode, a child which is not a node or
+   contents, or a hash which is not in the index raise [Corrupted_store]. *)
+let test_corrupted_tree () =
+  rm_dir root_export;
+  let* repo = S.Repo.v (config ~indexing_strategy root_export) in
+  let* tree = tree2 () in
+  let* commit = S.Commit.v repo ~parents:[] ~info tree in
+  let direct key =
+    match Irmin_pack_unix.Pack_key.inspect key with
+    | Direct { offset; hash; length; _ } -> (offset, hash, length)
+    | Indexed _ -> Alcotest.fail "not a direct key"
+  in
+  let tree = S.Commit.tree commit in
+  let node_key =
+    match S.Tree.key tree with
+    | Some (`Node key) -> key
+    | Some (`Contents _) | None -> Alcotest.fail "no node key"
+  in
+  let* contents_key =
+    let+ x = S.Tree.find_tree tree [ "a" ] in
+    match Option.bind x S.Tree.key with
+    | Some (`Contents (key, _)) -> key
+    | Some (`Node _) | None -> Alcotest.fail "no contents key"
+  in
+  let offset, hash, _ = direct node_key in
+  let commit_offset, _, commit_length = direct (S.Commit.key commit) in
+  let export ?(f = fun _ -> Lwt.return_unit) repo msg key =
+    Lwt.try_bind
+      (fun () -> S.Snapshot.export repo f ~root_key:(`Node key))
+      (fun _ -> Alcotest.failf "%s: no exception" msg)
+      (function
+        | Irmin_pack_unix.Pack_store.Corrupted_store _ -> Lwt.return_unit
+        | exn ->
+            Alcotest.failf "%s: unexpected exception %s" msg
+              (Printexc.to_string exn))
+  in
+  let with_length msg length =
+    export repo msg (Irmin_pack_unix.Pack_key.v_direct ~offset ~length hash)
+  in
+  let* () = with_length "length longer than the limit" max_int in
+  let* () = with_length "length after the end" 10_000_000 in
+  let* () = with_length "length shorter than an entry" 5 in
+  let* () =
+    export repo "entry of another kind"
+      (Irmin_pack_unix.Pack_key.v_direct ~offset:commit_offset
+         ~length:commit_length hash)
+  in
+  (* With the minimal indexing strategy, the inodes are not indexed *)
+  let* () =
+    export repo "hash not in the index"
+      (Irmin_pack_unix.Pack_key.v_indexed hash)
+  in
+  let* () = S.Repo.close repo in
+  (* An inode longer than the limit of the store is refused before its
+     children are exported *)
+  let _, _, node_length = direct node_key in
+  let* repo =
+    S.Repo.v
+      (config ~fresh:false ~max_entry_length:(node_length - 1)
+         ~indexing_strategy root_export)
+  in
+  let exported = ref 0 in
+  let* () =
+    export repo "inode longer than the limit" node_key ~f:(fun _ ->
+        incr exported;
+        Lwt.return_unit)
+  in
+  Alcotest.(check int) "nothing exported" 0 !exported;
+  let* () = S.Repo.close repo in
+  (* The kind of a child of the root inode becomes the kind of a commit *)
+  let contents_offset, _, _ = direct contents_key in
+  let suffix = Filename.concat root_export "store.0.suffix" in
+  let set_kind ~from kind =
+    let ch = open_in_bin suffix in
+    let contents =
+      Fun.protect
+        (fun () ->
+          Bytes.of_string (really_input_string ch (in_channel_length ch)))
+        ~finally:(fun () -> close_in ch)
+    in
+    let pos = Int63.to_int contents_offset + S.Hash.hash_size in
+    Alcotest.(check char) "kind of the child" from (Bytes.get contents pos);
+    Bytes.set contents pos kind;
+    let ch = open_out_bin suffix in
+    Fun.protect
+      (fun () -> output_bytes ch contents)
+      ~finally:(fun () -> close_out ch)
+  in
+  let child_of_kind msg ~from kind =
+    set_kind ~from kind;
+    let* repo = S.Repo.v (config ~fresh:false ~indexing_strategy root_export) in
+    let* () = export repo msg node_key in
+    S.Repo.close repo
+  in
+  let* () = child_of_kind "child of kind commit" ~from:'B' 'D' in
+  child_of_kind "child of kind dangling parent commit" ~from:'D' 'P'
+
 let tests =
   let tc name f = Alcotest_lwt.test_case name `Quick (fun _switch () -> f ()) in
   [
@@ -308,4 +408,5 @@ let tests =
     tc "gced store, on disk" test_gced_store_on_disk;
     tc "import old snapshot, export gc based snapshot "
       test_export_import_reexport;
+    tc "corrupted tree" test_corrupted_tree;
   ]

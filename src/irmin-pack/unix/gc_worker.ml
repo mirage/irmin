@@ -62,6 +62,20 @@ module Make (Args : Gc_args.S) = struct
 
   type kind = Contents | Node | Commit
 
+  (* The lengths of the entries come from the files of the store, from the
+     header of the entries or from the index. Only the commits and the nodes
+     are decoded: the lengths are checked before the entries are copied. *)
+  let check_length ~max_entry_length ~end_offset ~off len =
+    if
+      len < Commit_store.Entry_prefix.min_length
+      || len > max_entry_length
+      || Int63.Syntax.(off < Int63.zero || Int63.of_int len > end_offset - off)
+    then
+      raise
+        (Pack_store.Corrupted_store
+           (Fmt.str "Invalid length %d of the entry at offset %a." len Int63.pp
+              off))
+
   (** [iter_reachable ~parents ~min_offset commit_key commit_store node_store]
       returns the list of compacted [(offset, length)] of the reachable tree
       objects and parent commits from [commit_key] in [commit_store] and
@@ -71,8 +85,12 @@ module Make (Args : Gc_args.S) = struct
         traversed recursively. Otherwise, only the immediate parent are included
         (but not their tree objects).
       - [min_offset] restricts the traversal to objects/commits with a larger or
-        equal offset. *)
-  let iter_reachable ~parents ~min_offset commit_key commit_store node_store =
+        equal offset.
+      - The lengths of the entries must be at most [max_entry_length] and end
+        before [end_offset]. *)
+  let iter_reachable ~max_entry_length ~end_offset ~parents ~min_offset
+      commit_key commit_store node_store =
+    let check_length = check_length ~max_entry_length ~end_offset in
     let live = Ranges.make () in
     let todos = Priority_queue.create 1024 in
     let rec loop () =
@@ -84,6 +102,7 @@ module Make (Args : Gc_args.S) = struct
       | (Contents | Node) as kind -> (
           let node_key = Node_store.key_of_offset node_store off in
           let len = Node_store.get_length node_store node_key in
+          check_length ~off len;
           Ranges.add live ~off ~len;
           if kind = Node then
             match Node_store.unsafe_find_no_prefetch node_store node_key with
@@ -96,6 +115,7 @@ module Make (Args : Gc_args.S) = struct
       | Commit -> (
           let commit_key = Commit_store.key_of_offset commit_store off in
           let len = Commit_store.get_length commit_store commit_key in
+          check_length ~off len;
           Ranges.add live ~off ~len;
           match
             Commit_store.unsafe_find ~check_integrity:false commit_store
@@ -140,15 +160,18 @@ module Make (Args : Gc_args.S) = struct
   (** [snaphshot_commit commit_key commit_store node_store] returns the list of
       compacted [(offset, length)] of the reachable tree objects and its direct
       parent commits. *)
-  let snapshot_commit commit_key commit_store node_store =
-    iter_reachable ~parents:false ~min_offset:Int63.zero commit_key commit_store
-      node_store
+  let snapshot_commit ~max_entry_length ~end_offset commit_key commit_store
+      node_store =
+    iter_reachable ~max_entry_length ~end_offset ~parents:false
+      ~min_offset:Int63.zero commit_key commit_store node_store
 
   (** [traverse_range ~min_offset commit_key commit_store node_store] returns
       the list of compacted [(offset, length)] of the recursively reachable tree
       objects and parent commits, such that [offset >= min_offset]. *)
-  let traverse_range ~min_offset commit_key commit_store node_store =
-    iter_reachable ~parents:true ~min_offset commit_key commit_store node_store
+  let traverse_range ~max_entry_length ~end_offset ~min_offset commit_key
+      commit_store node_store =
+    iter_reachable ~max_entry_length ~end_offset ~parents:true ~min_offset
+      commit_key commit_store node_store
 
   (* Dangling_parent_commit are the parents of the gced commit. They are kept on
      disk in order to correctly deserialised the gced commit. *)
@@ -210,12 +233,12 @@ module Make (Args : Gc_args.S) = struct
 
   type gc_output = (gc_results, Args.Errs.t) result [@@deriving irmin]
 
-  let run ~lower_root ~generation ~new_files_path root commit_key
-      new_suffix_start_offset =
+  let run ~lower_root ~max_entry_length ~generation ~new_files_path root
+      commit_key new_suffix_start_offset =
     let open Result_syntax in
     let config =
       Irmin_pack.Conf.init ~fresh:false ~readonly:true ~lru_size:0 ~lower_root
-        root
+        ~max_entry_length root
     in
 
     (* Step 1. Open the files *)
@@ -234,6 +257,7 @@ module Make (Args : Gc_args.S) = struct
     let lru = Lru.create config in
     let node_store = Node_store.v ~config ~fm ~dict ~dispatcher ~lru in
     let commit_store = Commit_store.v ~config ~fm ~dict ~dispatcher ~lru in
+    let end_offset = Dispatcher.end_offset dispatcher in
 
     (* Step 2. Load commit which will make [commit_key] [Direct] if it's not
        already the case. *)
@@ -251,7 +275,10 @@ module Make (Args : Gc_args.S) = struct
        reachable from the GC commit. *)
     let live_entries =
       stats := Gc_stats.Worker.finish_current_step !stats "mapping: start";
-      let live_entries = snapshot_commit commit_key commit_store node_store in
+      let live_entries =
+        snapshot_commit ~max_entry_length ~end_offset commit_key commit_store
+          node_store
+      in
       stats :=
         Gc_stats.Worker.finish_current_step !stats "mapping: of reachable";
       stats :=
@@ -390,7 +417,8 @@ module Make (Args : Gc_args.S) = struct
               to_archive :=
                 (off, Dispatcher.read_seq_exn dispatcher ~off ~len)
                 :: !to_archive)
-            (traverse_range ~min_offset commit_key commit_store node_store);
+            (traverse_range ~max_entry_length ~end_offset ~min_offset commit_key
+               commit_store node_store);
           let to_archive = List.rev !to_archive in
           stats :=
             Gc_stats.Worker.finish_current_step !stats "archive: copy to lower";
@@ -423,12 +451,18 @@ module Make (Args : Gc_args.S) = struct
 
   (* No one catches errors when this function terminates. Write the result in a
      file and terminate. *)
-  let run_and_output_result ~lower_root ~generation ~new_files_path root
-      commit_key new_suffix_start_offset =
+  let run_and_output_result ~lower_root ~max_entry_length ~generation
+      ~new_files_path root commit_key new_suffix_start_offset =
     let result =
-      Errs.catch (fun () ->
-          run ~lower_root ~generation ~new_files_path root commit_key
-            new_suffix_start_offset)
+      match
+        Errs.catch (fun () ->
+            run ~lower_root ~max_entry_length ~generation ~new_files_path root
+              commit_key new_suffix_start_offset)
+      with
+      | result -> result
+      | exception Pack_store.Corrupted_store msg ->
+          (* The message is kept for the parent process. *)
+          Error (`Gc_process_error (Fmt.str "Corrupted store: %s" msg))
     in
     Errs.log_if_error "gc run" result;
     let write_result = write_gc_output ~root ~generation result in

@@ -393,7 +393,7 @@ struct
     type kind = Pack_value.Kind.t
     [@@deriving irmin ~encode_bin ~decode_bin ~size_of]
 
-    type nonrec int = int [@@deriving irmin ~encode_bin ~decode_bin]
+    type nonrec int = int [@@deriving irmin ~encode_bin ~decode_bin ~size_of]
 
     let no_length = 0
     let is_real_length length = not (length = 0)
@@ -444,6 +444,13 @@ struct
       | V2_nonroot tv ->
           encode_bin_tv_staggered tv Pack_value.Kind.Inode_v2_nonroot f
 
+    let check_real_length length =
+      if not (is_real_length length) then
+        Fmt.failwith "Inode: invalid length %d" length
+
+    let unexpected_kind k =
+      Fmt.failwith "Inode: unexpected kind %a" Pack_value.Kind.pp k
+
     let decode_bin_tv s off =
       let kind = decode_bin_kind s off in
       match kind with
@@ -455,17 +462,16 @@ struct
           V1_stable v
       | Inode_v2_root ->
           let length = decode_bin_int s off in
-          assert (is_real_length length);
+          check_real_length length;
           let v = decode_bin_v s off in
           V2_root { length; v }
       | Inode_v2_nonroot ->
           let length = decode_bin_int s off in
-          assert (is_real_length length);
+          check_real_length length;
           let v = decode_bin_v s off in
           V2_nonroot { length; v }
-      | Commit_v1 | Commit_v2 -> assert false
-      | Contents -> assert false
-      | Dangling_parent_commit -> assert false
+      | (Commit_v1 | Commit_v2 | Contents | Dangling_parent_commit) as k ->
+          unexpected_kind k
 
     let size_of_tv =
       let of_encoding s off =
@@ -482,8 +488,8 @@ struct
             let after = !offref in
             let lenlen = after - before in
             magic_len + lenlen + vlen
-        | Commit_v1 | Commit_v2 | Contents -> assert false
-        | Dangling_parent_commit -> assert false
+        | (Commit_v1 | Commit_v2 | Contents | Dangling_parent_commit) as k ->
+            unexpected_kind k
       in
       Irmin.Type.Size.custom_dynamic ~of_encoding ()
 
@@ -498,6 +504,28 @@ struct
         if root then V2_root { v; length } else V2_nonroot { v; length }
       in
       { hash; tv }
+
+    let size_of_hash = Irmin.Type.(unstage (size_of H.t))
+
+    (* The length of the binary encoding of [t], if it is known without
+       encoding [v]. The length of [v] is then kept in [t], so that encoding
+       [t] does not compute it again. *)
+    let size_of_v2 t =
+      let ( let* ) = Option.bind in
+      let size_of_v2 kind tv =
+        let* length =
+          if is_real_length tv.length then Some tv.length else size_of_v tv.v
+        in
+        tv.length <- length;
+        let* hash = size_of_hash t.hash in
+        let* kind = size_of_kind kind in
+        let* header = size_of_int length in
+        Some (hash + kind + header + length)
+      in
+      match t.tv with
+      | V1_stable _ | V1_unstable _ -> None
+      | V2_root tv -> size_of_v2 Pack_value.Kind.Inode_v2_root tv
+      | V2_nonroot tv -> size_of_v2 Pack_value.Kind.Inode_v2_nonroot tv
 
     (** The rule to determine the [is_root] property of a v1 [Value] is a bit
         convoluted, it relies on the fact that back then the following property
@@ -1824,13 +1852,7 @@ struct
       | Unknown | Static _ -> assert false
       | Dynamic f -> f
 
-    let encode_bin :
-        dict:(string -> int option) ->
-        offset_of_key:(Key.t -> int63 option) ->
-        hash ->
-        t Irmin.Type.encode_bin =
-     fun ~dict ~offset_of_key hash t ->
-      Stats.incr_inode_encode_bin ();
+    let compress ~dict ~offset_of_key hash (t : t) =
       let step s : Compress.name =
         let str = step_to_bin s in
         if String.length str <= 3 then Direct s
@@ -1866,10 +1888,21 @@ struct
             let entries = List.map ptr entries in
             Tree { Compress.depth; length; entries }
       in
-      let t = Compress.v ~root:t.root ~hash (v t.v) in
-      encode_compress t
+      Compress.v ~root:t.root ~hash (v t.v)
 
-    exception Exit of [ `Msg of string ]
+    let encode_bin :
+        dict:(string -> int option) ->
+        offset_of_key:(Key.t -> int63 option) ->
+        hash ->
+        t Irmin.Type.encode_bin =
+     fun ~dict ~offset_of_key hash t ->
+      Stats.incr_inode_encode_bin ();
+      encode_compress (compress ~dict ~offset_of_key hash t)
+
+    let prepare_encode_bin ~dict ~offset_of_key hash t =
+      Stats.incr_inode_encode_bin ();
+      let t = compress ~dict ~offset_of_key hash t in
+      sized_encoding (Compress.size_of_v2 t) (encode_compress t)
 
     let decode_bin :
         dict:(int -> string option) ->
@@ -1883,10 +1916,10 @@ struct
         | Direct n -> n
         | Indirect s -> (
             match dict s with
-            | None -> raise_notrace (Exit (`Msg "dict"))
+            | None -> Fmt.failwith "Inode: unknown dict entry %d" s
             | Some s -> (
                 match step_of_bin s with
-                | Error e -> raise_notrace (Exit e)
+                | Error (`Msg m) -> Fmt.failwith "Inode: invalid step: %s" m
                 | Ok v -> v))
       in
       let key : Compress.address -> T.key = function

@@ -19,6 +19,11 @@ open! Import
 (** A [Pack_store.S] is a closeable, persistent implementation of {!Indexable.S}
     that uses an append-only file of variable-length data blocks.
 
+    Writing an entry longer than {!Irmin_pack.Conf.max_entry_length}, with
+    [add], [unsafe_add] or [unsafe_append], raises [Invalid_argument]. Nothing
+    is written to the pack file in that case, but the new steps of an inode may
+    already be in the dictionary.
+
     Certain values in the data file are indexed by hash via a {!Pack_index.S}
     implementation, but not all of them need be. *)
 module type S = sig
@@ -54,6 +59,9 @@ module type S = sig
               the {!total_entry_length} (including the hash and the kind). *)
     }
 
+    val min_length : int
+    (** The length of the shortest entry: a hash and a kind. *)
+
     val total_entry_length : t -> int option
   end
 
@@ -85,7 +93,19 @@ end
 
 module type Sigs = sig
   exception Invalid_read of string
+
+  exception Corrupted_store of string
+  (** Raised when an entry of the pack file cannot be decoded or has an invalid
+      length, or when [unsafe_find ~check_integrity:true] reads an entry whose
+      hash is not the expected one. *)
+
   exception Dangling_hash
+
+  val with_decoding_errors : string -> off:int63 -> (unit -> 'a) -> 'a
+  (** [with_decoding_errors what ~off f] is [f ()], where the [Failure] and
+      [Invalid_argument] exceptions raised by the decoders of irmin-pack on
+      invalid bytes are turned into [Corrupted_store]. [what] and [off] describe
+      the entry in the message. *)
 
   module type S = S
 

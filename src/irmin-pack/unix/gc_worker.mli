@@ -25,6 +25,7 @@ module Make
 
   val run_and_output_result :
     lower_root:string option ->
+    max_entry_length:int ->
     generation:int ->
     new_files_path:string ->
     string ->

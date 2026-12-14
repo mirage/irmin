@@ -110,7 +110,10 @@ end) : sig
     dict : Dict.t;
   }
 
-  val get_rw_pack : unit -> t Lwt.t
+  val get_rw_pack : ?max_entry_length:int -> unit -> t Lwt.t
+  (** [get_rw_pack ()] is a fresh pack, refusing the entries longer than
+      [max_entry_length]. *)
+
   val get_ro_pack : string -> t Lwt.t
   val reopen_rw : string -> t Lwt.t
   val close_pack : t -> unit Lwt.t
