@@ -21,6 +21,23 @@
     it, the `show` command of `irmin-tezos-explorer` only reports an error
     (@balat)
 
+## 3.12.0 (unreleased)
+
+### Fixed
+
+- **irmin-graphql**
+  - The `merge_with_branch` mutation reports a merge conflict as an error,
+    as `merge_with_commit` does, instead of returning the current head as if
+    the merge had succeeded (#2466, @balat)
+  - The `revert` mutation returns an error for an unknown commit hash,
+    instead of `null` (#2466, @balat)
+  - The `merge_with_branch` mutation returns an error when the `from` branch
+    does not exist, instead of an HTTP 500 error (#2466, @balat)
+  - Reject an invalid branch name with a GraphQL error, instead of an HTTP
+    500 error (#2466, @balat)
+  - The `lcas` and `last_modified` fields return an empty list on a branch
+    with no head, instead of an HTTP 500 error (#2466, @balat)
+
 ## 3.11.0 (2025-06-19)
 
 ### Added
