@@ -509,6 +509,9 @@ struct
   let err_write e =
     Lwt.return (Error (Irmin.Type.to_string Store.write_error_t e))
 
+  let err_conflict e =
+    Lwt.return (Error (Irmin.Type.to_string Irmin.Merge.conflict_t e))
+
   let remote s =
     match Config.remote with
     | Some _ ->
@@ -811,8 +814,9 @@ struct
           ~resolve:(fun _ _src into from i max_depth n ->
             let* t = mk_branch s into in
             let* info, _, _, _ = txn_args s i in
-            let* _ = Store.merge_with_branch t from ~info ?max_depth ?n in
-            Store.Head.find t >|= Result.ok);
+            Store.merge_with_branch t from ~info ?max_depth ?n >>= function
+            | Ok () -> Store.Head.find t >|= Result.ok
+            | Error e -> err_conflict e);
         io_field "merge_with_commit"
           ~doc:"Merge a branch with a specific commit" ~typ:store_schema.commit
           ~args:
@@ -831,9 +835,7 @@ struct
             | Some from -> (
                 Store.merge_with_commit t from ~info ?max_depth ?n >>= function
                 | Ok _ -> Store.Head.find t >|= Result.ok
-                | Error e ->
-                    Lwt.return
-                      (Error (Irmin.Type.to_string Irmin.Merge.conflict_t e)))
+                | Error e -> err_conflict e)
             | None -> Lwt.return (Error "invalid hash"));
         io_field "revert" ~doc:"Revert to a previous commit"
           ~typ:store_schema.commit
