@@ -954,7 +954,7 @@ struct
                 let t = mk_branch s branch in
                 Store.Head.set t commit;
                 Ok (Some commit)
-            | None -> Ok None);
+            | None -> Error "invalid hash");
       ]
 
   let diff =
