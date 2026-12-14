@@ -19,6 +19,7 @@
   test_nearest_geq
   test_dispatcher
   test_corrupted
+  test_conf
   test_async
   test_indexing_strategy
   test_lower)

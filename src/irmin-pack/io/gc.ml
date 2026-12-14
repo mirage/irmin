@@ -39,8 +39,9 @@ module Make (Args : Gc_args.S) = struct
     latest_gc_target_offset : int63;
   }
 
-  let v ~sw ~fs ~domain_mgr ~root ~lower_root ~output ~generation ~unlink
-      ~dispatcher ~fm ~contents:_ ~node:_ ~commit:_ commit_key =
+  let v ~sw ~fs ~domain_mgr ~root ~lower_root ~max_entry_length ~output
+      ~generation ~unlink ~dispatcher ~fm ~contents:_ ~node:_ ~commit:_
+      commit_key =
     let open Result_syntax in
     let new_suffix_start_offset, latest_gc_target_offset =
       let state : _ Pack_key.state = Pack_key.inspect commit_key in
@@ -109,7 +110,8 @@ module Make (Args : Gc_args.S) = struct
     let task =
       Async.async ~sw ~domain_mgr (fun () ->
           Worker.run_and_output_result ~fs root commit_key
-            new_suffix_start_offset ~lower_root ~generation ~new_files_path)
+            new_suffix_start_offset ~lower_root ~max_entry_length ~generation
+            ~new_files_path)
     in
     let partial_stats =
       Gc_stats_main.finish_current_step partial_stats "before finalise"

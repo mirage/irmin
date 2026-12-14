@@ -275,8 +275,9 @@ struct
                 (fun path -> Eio.Path.(fs / path))
                 (Conf.lower_root t.config)
             in
+            let max_entry_length = Conf.max_entry_length t.config in
             let* gc =
-              Gc.v ~sw ~fs ~domain_mgr ~root ~lower_root
+              Gc.v ~sw ~fs ~domain_mgr ~root ~lower_root ~max_entry_length
                 ~generation:next_generation ~unlink ~dispatcher:t.dispatcher
                 ~fm:t.fm ~contents:t.contents ~node:t.node ~commit:t.commit
                 ~output commit_key

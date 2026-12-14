@@ -41,3 +41,16 @@ module Mem = struct
     | Dynamic f -> fun v -> f v
     | Static n -> Fun.const n
 end
+
+(* [sized_encoding size encode] is [(length, encode')], where [encode'] gives
+   the bytes given by [encode], [length] bytes in all. [size] is [length] when
+   it is known without encoding. Otherwise, the bytes are encoded once, in a
+   buffer. *)
+let sized_encoding size encode =
+  match size with
+  | Some length -> (length, encode)
+  | None ->
+      let buf = Buffer.create 1024 in
+      encode (Buffer.add_string buf);
+      let s = Buffer.contents buf in
+      (String.length s, fun f -> f s)

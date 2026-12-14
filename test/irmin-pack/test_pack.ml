@@ -195,7 +195,7 @@ end
 module Pack = struct
   let test_pack ~fs () =
     Eio.Switch.run @@ fun sw ->
-    let t = Context.get_rw_pack ~sw ~fs in
+    let t = Context.get_rw_pack ~sw ~fs () in
     let x1 = "foo" in
     let x2 = "bar" in
     let x3 = "otoo" in
@@ -232,7 +232,7 @@ module Pack = struct
 
   let test_readonly_pack ~fs () =
     Eio.Switch.run @@ fun sw ->
-    let t = Context.get_rw_pack ~sw ~fs in
+    let t = Context.get_rw_pack ~sw ~fs () in
     let t' = Context.get_ro_pack ~sw ~fs t.name in
     let () =
       let adds l =
@@ -270,7 +270,7 @@ module Pack = struct
   let test_close_pack_more ~fs () =
     Eio.Switch.run @@ fun sw ->
     (*open and close in rw*)
-    let t = Context.get_rw_pack ~sw ~fs in
+    let t = Context.get_rw_pack ~sw ~fs () in
     let x1 = "foo" in
     let h1 = sha1_contents x1 in
     let k1 =
@@ -296,7 +296,7 @@ module Pack = struct
 
   let test_close_pack ~fs () =
     Eio.Switch.run @@ fun sw ->
-    let t = Context.get_rw_pack ~sw ~fs in
+    let t = Context.get_rw_pack ~sw ~fs () in
     let w = t.pack in
     let x1 = "foo" in
     let x2 = "bar" in
@@ -344,7 +344,7 @@ module Pack = struct
       1008 in which values were indexed before being reachable in pack. *)
   let readonly_reload_index_flush ~fs () =
     Eio.Switch.run @@ fun sw ->
-    let t = Context.get_rw_pack ~sw ~fs in
+    let t = Context.get_rw_pack ~sw ~fs () in
     let t' = Context.get_ro_pack ~sw ~fs t.name in
     let test w =
       let x1 = "foo" in
@@ -375,7 +375,7 @@ module Pack = struct
 
   let readonly_find_index_flush ~fs () =
     Eio.Switch.run @@ fun sw ->
-    let t = Context.get_rw_pack ~sw ~fs in
+    let t = Context.get_rw_pack ~sw ~fs () in
     let t' = Context.get_ro_pack ~sw ~fs t.name in
     let check h x msg =
       let y = Pack.find t'.pack h in
@@ -415,6 +415,37 @@ module Pack = struct
     Context.close_pack t;
     Context.close_pack t'
 
+  let test_entry_too_long ~fs () =
+    Eio.Switch.run @@ fun sw ->
+    let append (t : Context.t) x =
+      Pack.unsafe_append ~ensure_unique:true ~overcommit:false t.pack
+        (sha1_contents x) x
+    in
+    (* The length of the entry of 200 bytes of contents *)
+    let t = Context.get_rw_pack ~sw ~fs () in
+    let length = Pack.get_length t.pack (append t (String.make 200 'a')) in
+    Context.close_pack t;
+    let t = Context.get_rw_pack ~max_entry_length:(length - 1) ~sw ~fs () in
+    let k1 = append t "foo" in
+    (match append t (String.make 200 'b') with
+    | _ -> Alcotest.fail "An entry longer than the limit was written"
+    | exception Invalid_argument _ -> ());
+    let k2 = append t "bar" in
+    (* Nothing was written by the refused append. *)
+    Alcotest.(check int63)
+      "offset after the refused entry"
+      Int63.(
+        add (Pack.get_offset t.pack k1) (of_int (Pack.get_length t.pack k1)))
+      (Pack.get_offset t.pack k2);
+    Alcotest.(check (option string)) "bar" (Some "bar") (Pack.find t.pack k2);
+    Context.close_pack t;
+    (* An entry as long as the limit is written. *)
+    let t = Context.get_rw_pack ~max_entry_length:length ~sw ~fs () in
+    let x3 = String.make 200 'c' in
+    let k3 = append t x3 in
+    Alcotest.(check (option string)) "x3" (Some x3) (Pack.find t.pack k3);
+    Context.close_pack t
+
   let tests ~fs =
     [
       Alcotest.test_case "pack" `Quick (test_pack ~fs);
@@ -425,6 +456,7 @@ module Pack = struct
         (readonly_reload_index_flush ~fs);
       Alcotest.test_case "readonly find, index flush" `Quick
         (readonly_find_index_flush ~fs);
+      Alcotest.test_case "entry too long" `Quick (test_entry_too_long ~fs);
     ]
 end
 
@@ -589,7 +621,8 @@ let misc ~sr ~fs ~domain_mgr =
     ("test_nearest_geq", Test_nearest_geq.tests);
     ("layout", Layout.tests ~fs);
     ("dispatcher", Test_dispatcher.tests ~fs ~domain_mgr);
-    ("corrupted", Test_corrupted.tests ~fs);
+    ("conf", Test_conf.tests ~fs);
+    ("corrupted", Test_corrupted.tests ~fs ~domain_mgr);
     ("snapshot_gc", Test_gc.Snapshot.tests ~fs ~domain_mgr);
     ("async tasks", Test_async.tests ~domain_mgr);
     ("indexing strategy", Test_indexing_strategy.tests ~fs);
