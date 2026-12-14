@@ -39,26 +39,72 @@ module Make (Io : Io.S) = struct
     let buf = int32_to_bin_string len ^ v in
     Ao.append_exn t.ao buf
 
+  let length_size = 4
+
+  (* The maximum length of an entry, in bytes. [index] does not add a longer
+     string, and [refill] refuses a longer entry before it reads it. *)
+  let max_entry_length = 65_536
+
+  (* The dictionary is read by chunks of at most [chunk_size] bytes, rather
+     than all the bytes up to the end offset given by the control file at
+     once. The bytes of an entry always fit in one chunk. *)
+  let chunk_size = max_entry_length
+
+  (* The lengths come from the file: they are checked before use, and the
+     dictionary is refused when it has more entries than its capacity. *)
   let refill t =
     let open Result_syntax in
     let from = t.last_refill_offset in
     let new_size = Ao.end_poff t.ao in
     let len = Int63.to_int Int63.Syntax.(new_size - from) in
-    t.last_refill_offset <- new_size;
-    let+ raw = Ao.read_to_string t.ao ~off:from ~len in
-    let pos_ref = ref 0 in
-    let rec aux n =
-      if !pos_ref >= len then ()
-      else
-        let v = decode_bin_int32 raw pos_ref in
-        let len = Int32.to_int v in
-        let v = String.sub raw !pos_ref len in
-        pos_ref := !pos_ref + len;
-        Hashtbl.add t.cache v n;
-        Hashtbl.add t.index n v;
-        (aux [@tailcall]) (n + 1)
+    let* () = if len < 0 then Error `Inconsistent_store else Ok () in
+    let read ~pos ~len =
+      Ao.read_to_string t.ao ~off:Int63.Syntax.(from + Int63.of_int pos) ~len
     in
-    (aux [@tailcall]) (Hashtbl.length t.cache)
+    let decoding_error pos msg =
+      [%log.err
+        "[dict] %s: %s at offset %a" (Ao.path t.ao) msg Int63.pp
+          Int63.Syntax.(from + Int63.of_int pos)];
+      Error `Decoding_error
+    in
+    (* [chunk] holds the bytes at [chunk_pos], relative to [from]. The result
+       holds the [size] bytes at [pos]. *)
+    let ensure ((chunk, chunk_pos) as buf) ~pos ~size =
+      if pos >= chunk_pos && pos + size <= chunk_pos + String.length chunk then
+        Ok buf
+      else
+        let+ chunk = read ~pos ~len:(min chunk_size (len - pos)) in
+        (chunk, pos)
+    in
+    let rec aux buf pos n =
+      if pos >= len then Ok ()
+      else if len - pos < length_size then decoding_error pos "truncated entry"
+      else if n > t.capacity then decoding_error pos "too many entries"
+      else
+        let* ((chunk, chunk_pos) as buf) = ensure buf ~pos ~size:length_size in
+        let v_len =
+          Int32.to_int (decode_bin_int32 chunk (ref (pos - chunk_pos)))
+        in
+        let v_pos = pos + length_size in
+        if v_len > max_entry_length then
+          decoding_error pos
+            (Fmt.str "entry length %d is over the limit of %d bytes" v_len
+               max_entry_length)
+        else if v_len < 0 || v_len > len - v_pos then
+          decoding_error pos (Fmt.str "invalid entry length %d" v_len)
+        else
+          let* ((chunk, chunk_pos) as buf) =
+            ensure buf ~pos:v_pos ~size:v_len
+          in
+          let v = String.sub chunk (v_pos - chunk_pos) v_len in
+          Hashtbl.add t.cache v n;
+          Hashtbl.add t.index n v;
+          let pos = v_pos + v_len in
+          (* An entry is added only once, even if a next one is invalid *)
+          t.last_refill_offset <- Int63.Syntax.(from + Int63.of_int pos);
+          (aux [@tailcall]) buf pos (n + 1)
+    in
+    aux ("", 0) 0 (Hashtbl.length t.cache)
 
   let refresh_end_poff t new_end_poff =
     let open Result_syntax in
@@ -70,7 +116,7 @@ module Make (Io : Io.S) = struct
     try Some (Hashtbl.find t.cache v)
     with Not_found ->
       let id = Hashtbl.length t.cache in
-      if id > t.capacity then None
+      if id > t.capacity || String.length v > max_entry_length then None
       else (
         append_string t v;
         Hashtbl.add t.cache v id;

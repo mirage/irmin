@@ -90,9 +90,14 @@ module type S = sig
       Calling [refresh_appendable_chunk_poff t] updates [appendable_chunk_poff]. *)
 
   val refresh_appendable_chunk_poff :
-    t -> int63 -> (unit, [> `Rw_not_allowed ]) result
+    t ->
+    int63 ->
+    (unit, [> Io.read_error | `Rw_not_allowed | `Inconsistent_store ]) result
   (** Ingest the new end offset of the appendable chunk file. Typically happens
       in RO mode when the control file has been re-read.
+
+      It fails with [Inconsistent_store] when the new end offset is past the end
+      of the file.
 
       {3 RW mode}
 

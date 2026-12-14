@@ -1,3 +1,25 @@
+## Unreleased
+
+### Changed
+
+- **irmin-pack**
+  - Breaking change: an entry of the dictionary is at most 64 KiB long. A
+    longer step is not added to the dictionary: the inode stores it directly.
+    Opening or reloading a store whose dictionary has a longer entry fails
+    with `Decoding_error`: a store written by an older version with a step
+    longer than 64 KiB in its dictionary can no longer be opened (#2463,
+    @balat)
+
+### Fixed
+
+- **irmin-pack**
+  - Opening or reloading a store whose dictionary has an entry with an
+    invalid length, or more entries than its capacity, fails with
+    `Decoding_error`. The dictionary is read by chunks, so that a corrupted
+    end offset does not allocate the whole size at once. A read-only store
+    checks that the end offsets of the control file are not past the end of
+    the files when it is reloaded, as when it is opened (#2444, @balat)
+
 ## 3.11.0 (2025-06-19)
 
 ### Added
