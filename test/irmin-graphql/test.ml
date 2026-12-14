@@ -425,6 +425,49 @@ let test_invalid_branch_name _store =
   let q = query @@ func "branch" ~params:[ ("name", bad) ] @@ field "name" in
   check_invalid_branch_name ~arg:"name" q
 
+(* A branch with no head has no commits, so [lcas] and [last_modified] return
+   empty lists. *)
+let test_branch_without_head store =
+  let repo = Store.repo store in
+  let* src = Store.of_branch repo "lcas-src" in
+  let* () = Store.set_exn src [ "a" ] "v" ~info:Store.Info.none in
+  let* head = Store.Head.get src in
+  let* () = Store.Branch.remove repo "lcas-src" in
+  let hash = Store.Commit.hash head |> Irmin.Type.to_string Store.hash_t in
+  let q =
+    query
+    @@ func "branch" ~params:[ ("name", string "no-head") ]
+    @@ list
+         [
+           func "lcas" ~params:[ ("commit", string hash) ] (field "hash");
+           func "last_modified" ~params:[ ("path", string "a") ] (field "hash");
+         ]
+  in
+  let+ result = exec q Json.to_assoc in
+  Alcotest.(check (list (pair string yojson)))
+    "Empty lists"
+    [ ("lcas", `List []); ("last_modified", `List []) ]
+    result
+
+(* The [lcas] of the head of a branch and one of its ancestors is that
+   ancestor. *)
+let test_lcas_with_ancestor store =
+  let repo = Store.repo store in
+  let* t = Store.of_branch repo "lcas-head" in
+  let* () = Store.set_exn t [ "a" ] "1" ~info:Store.Info.none in
+  let* ancestor = Store.Head.get t in
+  let* () = Store.set_exn t [ "a" ] "2" ~info:Store.Info.none in
+  let hash = Store.Commit.hash ancestor |> Irmin.Type.to_string Store.hash_t in
+  let q =
+    query
+    @@ func "branch" ~params:[ ("name", string "lcas-head") ]
+    @@ func "lcas" ~params:[ ("commit", string hash) ]
+    @@ field "hash"
+  in
+  let* lcas = exec q Json.(fun l -> to_list l |> List.map to_string) in
+  Alcotest.(check (list string)) "The ancestor" [ hash ] lcas;
+  Store.Branch.remove repo "lcas-head"
+
 let suite store =
   let test_case : string -> test_case -> unit Alcotest_lwt.test_case =
    fun name f -> Alcotest_lwt.test_case name `Quick (fun _ () -> f store)
@@ -449,6 +492,8 @@ let suite store =
         test_case "merge_with_branch-unknown-branch"
           test_merge_with_branch_unknown_branch;
         test_case "invalid-branch-name" test_invalid_branch_name;
+        test_case "branch-without-head" test_branch_without_head;
+        test_case "lcas-with-ancestor" test_lcas_with_ancestor;
       ] );
   ]
 

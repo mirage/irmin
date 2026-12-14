@@ -233,6 +233,14 @@ struct
     | Some b -> Store.of_branch repo b
     | None -> Store.main repo
 
+  (* [with_head t ~empty f] is [f] applied to a store fixed at the head of [t],
+     or [empty] if [t] has no head. [Store.Head.get] raises [Invalid_argument]
+     on a branch with no head. *)
+  let with_head t ~empty f =
+    Store.Head.find t >>= function
+    | None -> Lwt.return empty
+    | Some head -> Store.of_commit head >>= f
+
   let rec concat_path a b =
     match Store.Path.decons a with
     | None -> b
@@ -432,13 +440,15 @@ struct
                           arg "n" ~typ:int;
                         ]
                     ~resolve:(fun _ (t, _) path depth n ->
-                      Store.last_modified ?depth ?n t path >|= Result.ok);
+                      with_head t ~empty:(Ok []) (fun t ->
+                          Store.last_modified ?depth ?n t path >|= Result.ok));
                   io_field "lcas"
                     ~typ:(non_null (list (non_null t.commit)))
                     ~args:Arg.[ arg "commit" ~typ:(non_null Input.hash) ]
                     ~resolve:(fun _ (t, _) commit ->
                       Store.Commit.of_hash (Store.repo t) commit >>= function
                       | Some commit -> (
+                          with_head t ~empty:(Ok []) @@ fun t ->
                           Store.lcas_with_commit t commit >>= function
                           | Ok lcas -> Lwt.return (Ok lcas)
                           | Error e ->
