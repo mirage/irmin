@@ -320,9 +320,13 @@ let test_revert store =
   in
   Alcotest.(check string) "parent is new head" parent_s new_hash
 
-(** [check_mutation_error ~mutation body] checks that the GraphQL response
-    [body] reports an error for [mutation] and no result. *)
-let check_mutation_error ~mutation body =
+(** [check_mutation_error ~mutation query] sends [query] and checks that the
+    GraphQL response reports an error for [mutation] and no result. *)
+let check_mutation_error ~mutation query =
+  let+ res = send_query (string_of_query query) in
+  let body =
+    match res with Ok body -> body | Error (`Msg e) -> Alcotest.fail e
+  in
   let json = Json.from_string body in
   match Json.member "errors" json with
   | `Null -> Alcotest.failf "Expected an error, got: %s" body
@@ -358,16 +362,24 @@ let test_merge_with_branch_conflict store =
            [ ("branch", string "merge-into"); ("from", string "merge-from") ]
     @@ field "hash"
   in
-  let* res = send_query (string_of_query m) in
-  (match res with
-  | Ok body -> check_mutation_error ~mutation:"merge_with_branch" body
-  | Error (`Msg e) -> Alcotest.fail e);
+  let* () = check_mutation_error ~mutation:"merge_with_branch" m in
   let* head_after = Store.Head.get into in
   let hash c = Store.Commit.hash c |> Irmin.Type.to_string Store.hash_t in
   Alcotest.(check string)
     "Head unchanged by the failed merge" (hash head_before) (hash head_after);
   let* () = Store.Branch.remove repo "merge-into" in
   Store.Branch.remove repo "merge-from"
+
+let test_revert_unknown_commit _store =
+  let unknown =
+    Store.Contents.hash "not a commit" |> Irmin.Type.to_string Store.hash_t
+  in
+  let m =
+    mutation
+    @@ func "revert" ~params:[ ("commit", string unknown) ]
+    @@ field "hash"
+  in
+  check_mutation_error ~mutation:"revert" m
 
 let suite store =
   let test_case : string -> test_case -> unit Alcotest_lwt.test_case =
@@ -389,6 +401,7 @@ let suite store =
         test_case "branches" test_branch_list;
         test_case "revert" test_revert;
         test_case "merge_with_branch-conflict" test_merge_with_branch_conflict;
+        test_case "revert-unknown-commit" test_revert_unknown_commit;
       ] );
   ]
 

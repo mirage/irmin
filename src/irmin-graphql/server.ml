@@ -850,7 +850,7 @@ struct
             | Some commit ->
                 let* t = mk_branch s branch in
                 Store.Head.set t commit >|= fun () -> Ok (Some commit)
-            | None -> Lwt.return (Ok None));
+            | None -> Lwt.return (Error "invalid hash"));
       ]
 
   let diff =
