@@ -82,6 +82,7 @@ module type Sigs = sig
     ?indexing_strategy:Indexing_strategy.t ->
     ?use_fsync:bool ->
     ?no_migrate:bool ->
+    ?max_entry_length:int ->
     ?lower_root:Eio.Fs.dir_ty Eio.Path.t option ->
     Eio.Fs.dir_ty Eio.Path.t ->
     Irmin.config
