@@ -115,7 +115,14 @@ end) : sig
     dict : Dict.t;
   }
 
-  val get_rw_pack : sw:Eio.Switch.t -> fs:Eio.Fs.dir_ty Eio.Path.t -> t
+  val get_rw_pack :
+    ?max_entry_length:int ->
+    sw:Eio.Switch.t ->
+    fs:Eio.Fs.dir_ty Eio.Path.t ->
+    unit ->
+    t
+  (** [get_rw_pack ~sw ~fs ()] is a fresh pack, refusing the entries longer than
+      [max_entry_length]. *)
 
   val get_ro_pack :
     sw:Eio.Switch.t ->

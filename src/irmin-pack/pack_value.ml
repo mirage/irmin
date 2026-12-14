@@ -138,6 +138,12 @@ struct
   let encode_bin ~dict:_ ~offset_of_key:_ hash v f =
     encode_value { kind; hash; v } f
 
+  let size_of_value = Irmin.Type.(unstage (size_of value))
+
+  let prepare_encode_bin ~dict:_ ~offset_of_key:_ hash v =
+    let entry = { kind; hash; v } in
+    sized_encoding (size_of_value entry) (encode_value entry)
+
   let decode_bin ~dict:_ ~key_of_offset:_ ~key_of_hash:_ s off =
     let t = decode_value s off in
     match t.kind with
@@ -200,7 +206,9 @@ struct
 
     module V2 = struct
       type data = { length : int; v : Commit_direct.t } [@@deriving irmin]
-      type t = (hash, data) value [@@deriving irmin ~encode_bin ~decode_bin]
+
+      type t = (hash, data) value
+      [@@deriving irmin ~encode_bin ~decode_bin ~size_of]
     end
   end
 
@@ -210,7 +218,7 @@ struct
     | Kind.Contents as k -> unexpected_kind k
     | x -> Kind.length_header_exn x
 
-  let encode_bin ~dict:_ ~offset_of_key hash v f =
+  let entry ~offset_of_key hash v : Entry.V2.t =
     let address_of_key k : Commit_direct.address =
       match offset_of_key k with
       | None -> Hash (Key.to_hash k)
@@ -223,7 +231,14 @@ struct
       { Commit_direct.node_offset; parent_offsets; info }
     in
     let length = Commit_direct.size_of v in
-    Entry.V2.encode_bin { hash; kind = Commit_v2; v = { length; v } } f
+    { hash; kind = Commit_v2; v = { length; v } }
+
+  let encode_bin ~dict:_ ~offset_of_key hash v f =
+    Entry.V2.encode_bin (entry ~offset_of_key hash v) f
+
+  let prepare_encode_bin ~dict:_ ~offset_of_key hash v =
+    let entry = entry ~offset_of_key hash v in
+    sized_encoding (Entry.V2.size_of entry) (Entry.V2.encode_bin entry)
 
   let decode_bin ~dict:_ ~key_of_offset ~key_of_hash s off =
     let key_of_address : Commit_direct.address -> Key.t = function

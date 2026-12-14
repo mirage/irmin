@@ -532,8 +532,16 @@ struct
       let dict = Dict.index t.dict in
       let off = Dispatcher.end_offset t.dispatcher in
 
-      let append = Suffix.append_exn (Fm.suffix t.fm) in
-      Val.encode_bin ~offset_of_key ~dict hash v append;
+      (* The length of the entry is known before it is encoded, to refuse it
+         when it is too long: nothing is written to the pack file in that case.
+         Computing the length may already add the new steps of an inode to the
+         dictionary. *)
+      let length, encode = Val.prepare_encode_bin ~offset_of_key ~dict hash v in
+      if length > t.max_entry_length then
+        Fmt.invalid_arg
+          "Cannot write the entry of %a: its length %d is longer than %d bytes."
+          pp_hash hash length t.max_entry_length;
+      encode (Suffix.append_exn (Fm.suffix t.fm));
 
       let open Int63.Syntax in
       let len = Int63.to_int (Dispatcher.end_offset t.dispatcher - off) in

@@ -44,9 +44,15 @@
   - Breaking change: an entry of the pack file longer than the new
     configuration key `Irmin_pack.Conf.max_entry_length` (1 GB by default) is
     refused when it is read, with `Pack_store.Corrupted_store`, including by
-    the GC. A store that holds such an entry can no longer be read, unless
-    the limit is raised with this key. The key must be positive and at most
-    `Int32.max_int`, the largest length that the index can hold
+    the GC, and when it is written, with `Invalid_argument`. Nothing is
+    written to the pack file then, but the new steps of a refused inode may
+    already be in the dictionary. A store that holds such an entry can no
+    longer be read, unless the limit is raised with this key. The key must be
+    positive and at most `Int32.max_int`, the largest length that the index
+    can hold (#2449, @balat)
+  - Breaking change: `Pack_value.S` has a new function, `prepare_encode_bin`,
+    which gives the length of an entry before it is encoded. The
+    implementations of `Pack_value.S` outside irmin-pack must add it
     (#2449, @balat)
 
 ### Fixed
