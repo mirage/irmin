@@ -21,6 +21,15 @@
     it, the `show` command of `irmin-tezos-explorer` only reports an error
     (@balat)
 
+## 3.12.0 (unreleased)
+
+### Fixed
+
+- **irmin-graphql**
+  - The `merge_with_branch` mutation reports a merge conflict as an error,
+    as `merge_with_commit` does, instead of returning the current head as if
+    the merge had succeeded (#2466, @balat)
+
 ## 3.11.0 (2025-06-19)
 
 ### Added

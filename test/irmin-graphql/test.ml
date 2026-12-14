@@ -320,6 +320,54 @@ let test_revert store =
   in
   Alcotest.(check string) "parent is new head" parent_s new_hash
 
+(** [check_mutation_error ~mutation body] checks that the GraphQL response
+    [body] reports an error for [mutation] and no result. *)
+let check_mutation_error ~mutation body =
+  let json = Json.from_string body in
+  match Json.member "errors" json with
+  | `Null -> Alcotest.failf "Expected an error, got: %s" body
+  | errors ->
+      let paths =
+        Json.to_list errors
+        |> List.map (fun e -> Json.member "path" e |> Json.to_list)
+      in
+      Alcotest.(check (list (list yojson)))
+        "Error on the mutation"
+        [ [ `String mutation ] ]
+        paths;
+      Alcotest.(check yojson)
+        "No result" `Null
+        (Json.member "data" json |> Json.member mutation)
+
+(* Both branches change the same value, so merging one into the other
+   conflicts: the mutation must report an error, not the current head. *)
+let test_merge_with_branch_conflict store =
+  let repo = Store.repo store in
+  let info () = Store.Info.v 0L in
+  let path = [ "merge"; "conflict" ] in
+  let into = Store.of_branch repo "merge-into" in
+  Store.set_exn into path "base" ~info;
+  let from = Store.clone ~src:into ~dst:"merge-from" in
+  Store.set_exn into path "into" ~info;
+  Store.set_exn from path "from" ~info;
+  let head_before = Store.Head.get into in
+  let m =
+    mutation
+    @@ func "merge_with_branch"
+         ~params:
+           [ ("branch", string "merge-into"); ("from", string "merge-from") ]
+    @@ field "hash"
+  in
+  (match Lwt_eio.run_lwt @@ fun () -> send_query (string_of_query m) with
+  | Ok body -> check_mutation_error ~mutation:"merge_with_branch" body
+  | Error (`Msg e) -> Alcotest.fail e);
+  let head_after = Store.Head.get into in
+  let hash c = Store.Commit.hash c |> Irmin.Type.to_string Store.hash_t in
+  Alcotest.(check string)
+    "Head unchanged by the failed merge" (hash head_before) (hash head_after);
+  Store.Branch.remove repo "merge-into";
+  Store.Branch.remove repo "merge-from"
+
 let suite store =
   let test_case : string -> test_case -> unit Alcotest.test_case =
    fun name f -> Alcotest.test_case name `Quick (fun () -> f store)
@@ -339,6 +387,7 @@ let suite store =
         test_case "remove" test_remove;
         test_case "branches" test_branch_list;
         test_case "revert" test_revert;
+        test_case "merge_with_branch-conflict" test_merge_with_branch_conflict;
       ] );
   ]
 

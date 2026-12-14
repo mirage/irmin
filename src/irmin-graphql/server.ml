@@ -564,6 +564,7 @@ struct
   let _ = Lazy.force contents_key_as_kinded_key
   let store_schema = Lazy.force store_schema
   let err_write e = Error (Irmin.Type.to_string Store.write_error_t e)
+  let err_conflict e = Error (Irmin.Type.to_string Irmin.Merge.conflict_t e)
 
   let remote s =
     match Config.remote with
@@ -910,8 +911,9 @@ struct
             Lwt_eio.run_eio @@ fun () ->
             let t = mk_branch s into in
             let info, _, _, _ = txn_args s i in
-            let _ = Store.merge_with_branch t from ~info ?max_depth ?n in
-            Ok (Store.Head.find t));
+            match Store.merge_with_branch t from ~info ?max_depth ?n with
+            | Ok () -> Ok (Store.Head.find t)
+            | Error e -> err_conflict e);
         io_field "merge_with_commit"
           ~doc:"Merge a branch with a specific commit" ~typ:store_schema.commit
           ~args:
@@ -934,8 +936,7 @@ struct
             | Some from -> (
                 match Store.merge_with_commit t from ~info ?max_depth ?n with
                 | Ok _ -> Store.Head.find t |> Result.ok
-                | Error e ->
-                    Error (Irmin.Type.to_string Irmin.Merge.conflict_t e))
+                | Error e -> err_conflict e)
             | None -> Error "invalid hash");
         io_field "revert" ~doc:"Revert to a previous commit"
           ~typ:store_schema.commit
