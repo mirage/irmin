@@ -23,6 +23,16 @@
 
 ## 3.12.0 (unreleased)
 
+### Changed
+
+- **irmin-pack**
+  - Breaking change: an entry of the dictionary is at most 64 KiB long. A
+    longer step is not added to the dictionary: the inode stores it directly.
+    Opening or reloading a store whose dictionary has a longer entry fails
+    with `Decoding_error`: a store written by an older version with a step
+    longer than 64 KiB in its dictionary can no longer be opened (#2464,
+    @balat)
+
 ### Fixed
 
 - **irmin-pack**

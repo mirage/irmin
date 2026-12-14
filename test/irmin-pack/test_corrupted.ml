@@ -238,7 +238,7 @@ let test_dict_zeros ~fs () =
     |> Result.map (fun d -> Dict.close d |> Result.get_ok))
 
 (* The dictionary is read by chunks: entries cross the chunk boundaries, and
-   an entry is longer than a chunk. *)
+   an entry is as long as a chunk. *)
 let test_dict_chunks ~fs () =
   Eio.Switch.run @@ fun sw ->
   let root = root fs in
@@ -248,7 +248,7 @@ let test_dict_chunks ~fs () =
   let rw = Dict.create_rw ~sw ~overwrite:true ~path |> Result.get_ok in
   let entries =
     List.init 200 (fun i ->
-        if i = 150 then String.make 100_000 'x'
+        if i = 150 then String.make Dict.max_entry_length 'x'
         else string_of_int i ^ String.make 1000 'a')
   in
   let add = List.iter (fun v -> ignore (Dict.index rw v : int option)) in
@@ -268,6 +268,71 @@ let test_dict_chunks ~fs () =
   Dict.close ro |> Result.get_ok;
   Dict.close rw |> Result.get_ok
 
+(* An entry of exactly [Dict.max_entry_length] bytes is added and read back,
+   and a longer one is not added. *)
+let test_dict_max_entry_length ~fs () =
+  Eio.Switch.run @@ fun sw ->
+  let root = root fs in
+  rm_dir root;
+  Eio.Path.mkdir ~perm:0o755 root;
+  let path = Eio.Path.(root / "store.dict") in
+  let rw = Dict.create_rw ~sw ~overwrite:true ~path |> Result.get_ok in
+  let longest = String.make Dict.max_entry_length 'x' in
+  Alcotest.(check (option int)) "longest" (Some 0) (Dict.index rw longest);
+  Alcotest.(check (option int)) "too long" None (Dict.index rw (longest ^ "x"));
+  Dict.flush rw |> Result.get_ok;
+  let ro =
+    Dict.open_ro ~sw ~size:(Dict.end_poff rw) ~dead_header_size:0 path
+    |> Result.get_ok
+  in
+  Alcotest.(check (list (option string)))
+    "entries" [ Some longest; None ]
+    (List.map (Dict.find ro) [ 0; 1 ]);
+  Dict.close ro |> Result.get_ok;
+  Dict.close rw |> Result.get_ok
+
+(* An entry longer than [Dict.max_entry_length] is refused when the
+   dictionary is opened and when it is reloaded. The whole entry is in the
+   file, so that only its length is wrong. *)
+let test_dict_entry_too_long ~fs () =
+  Eio.Switch.run @@ fun sw ->
+  let root = root fs in
+  rm_dir root;
+  Eio.Path.mkdir ~perm:0o755 root;
+  let path = Eio.Path.(root / "store.dict") in
+  let v_len = Dict.max_entry_length + 1 in
+  let length = Bytes.create 4 in
+  Bytes.set_int32_be length 0 (Int32.of_int v_len);
+  write_file path (Bytes.to_string length ^ String.make v_len 'x');
+  let size = Int63.of_int (4 + v_len) in
+  check_dict_error "open" `Decoding_error
+    (Dict.open_ro ~sw ~size ~dead_header_size:0 path
+    |> Result.map (fun d -> Dict.close d |> Result.get_ok));
+  let ro =
+    Dict.open_ro ~sw ~size:Int63.zero ~dead_header_size:0 path |> Result.get_ok
+  in
+  check_dict_error "reload" `Decoding_error (Dict.refresh_end_poff ro size);
+  Dict.close ro |> Result.get_ok
+
+(* A step longer than [Dict.max_entry_length] is not added to the dictionary:
+   the inode stores it directly. *)
+let test_long_step ~fs () =
+  Eio.Switch.run @@ fun sw ->
+  let root = root fs in
+  rm_dir root;
+  let step = String.make (Dict.max_entry_length + 1) 's' in
+  let repo = Store.Repo.v (config ~sw ~fs ~fresh:true root) in
+  Store.set_exn ~info (Store.main repo) [ step ] "b";
+  Store.Repo.close repo;
+  let repo = Store.Repo.v (config ~sw ~fs ~fresh:false root) in
+  let v = Store.find (Store.main repo) [ step ] in
+  Alcotest.(check (option string)) "value" (Some "b") v;
+  Store.Repo.close repo;
+  let dict = read_file Eio.Path.(root / "store.dict") in
+  Alcotest.(check bool)
+    "dictionary shorter than the step" true
+    (String.length dict < String.length step)
+
 let tests ~fs =
   [
     Alcotest.test_case "Corrupted control file" `Quick
@@ -280,4 +345,10 @@ let tests ~fs =
     Alcotest.test_case "Dictionary capacity" `Quick (test_dict_capacity ~fs);
     Alcotest.test_case "Dictionary of zeros" `Quick (test_dict_zeros ~fs);
     Alcotest.test_case "Dictionary read by chunks" `Quick (test_dict_chunks ~fs);
+    Alcotest.test_case "Dictionary entry of the maximum length" `Quick
+      (test_dict_max_entry_length ~fs);
+    Alcotest.test_case "Dictionary entry too long" `Quick
+      (test_dict_entry_too_long ~fs);
+    Alcotest.test_case "Step too long for the dictionary" `Quick
+      (test_long_step ~fs);
   ]

@@ -21,8 +21,15 @@ module type S = sig
 
   type t
 
+  val max_entry_length : int
+  (** The maximum length of an entry of the dictionary, in bytes. *)
+
   val find : t -> int -> string option
+
   val index : t -> string -> int option
+  (** [index t v] is the id of [v] in [t]. [v] is added to [t] if it is not in
+      [t] yet. It is [None] when [t] is full or when [v] is longer than
+      [max_entry_length]: the caller then stores [v] itself. *)
 
   val create_rw :
     sw:Eio.Switch.t ->
@@ -62,9 +69,10 @@ module type S = sig
   (** Ingest the new end offset of the dictionary, in RO mode, and read the new
       entries. It fails with [Inconsistent_store] when the new end offset is
       before the previous one or past the end of the file, and with
-      [Decoding_error] when an entry has an invalid length or when the
-      dictionary has more entries than its capacity: the entries before it are
-      kept, and the next call reads again from it. *)
+      [Decoding_error] when an entry has an invalid length, an entry is longer
+      than [max_entry_length], or the dictionary has more entries than its
+      capacity: the entries before it are kept, and the next call reads again
+      from it. *)
 
   val empty_buffer : t -> bool
   val end_poff : t -> int63
