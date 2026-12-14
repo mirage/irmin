@@ -41,11 +41,14 @@ module Make (Io : Io.S) = struct
 
   let length_size = 4
 
+  (* The maximum length of an entry, in bytes. [index] does not add a longer
+     string, and [refill] refuses a longer entry before it reads it. *)
+  let max_entry_length = 65_536
+
   (* The dictionary is read by chunks of at most [chunk_size] bytes, rather
      than all the bytes up to the end offset given by the control file at
-     once. An entry longer than a chunk is read on its own: its length is
-     bounded only by the size of the file. *)
-  let chunk_size = 65_536
+     once. The bytes of an entry always fit in one chunk. *)
+  let chunk_size = max_entry_length
 
   (* The lengths come from the file: they are checked before use, and the
      dictionary is refused when it has more entries than its capacity. *)
@@ -83,19 +86,17 @@ module Make (Io : Io.S) = struct
           Int32.to_int (decode_bin_int32 chunk (ref (pos - chunk_pos)))
         in
         let v_pos = pos + length_size in
-        if v_len < 0 || v_len > len - v_pos then
-          decoding_error pos "invalid entry length"
+        if v_len > max_entry_length then
+          decoding_error pos
+            (Fmt.str "entry length %d is over the limit of %d bytes" v_len
+               max_entry_length)
+        else if v_len < 0 || v_len > len - v_pos then
+          decoding_error pos (Fmt.str "invalid entry length %d" v_len)
         else
-          let* v, buf =
-            if v_len > chunk_size then
-              let+ v = read ~pos:v_pos ~len:v_len in
-              (v, buf)
-            else
-              let+ ((chunk, chunk_pos) as buf) =
-                ensure buf ~pos:v_pos ~size:v_len
-              in
-              (String.sub chunk (v_pos - chunk_pos) v_len, buf)
+          let* ((chunk, chunk_pos) as buf) =
+            ensure buf ~pos:v_pos ~size:v_len
           in
+          let v = String.sub chunk (v_pos - chunk_pos) v_len in
           Hashtbl.add t.cache v n;
           Hashtbl.add t.index n v;
           let pos = v_pos + v_len in
@@ -115,7 +116,7 @@ module Make (Io : Io.S) = struct
     try Some (Hashtbl.find t.cache v)
     with Not_found ->
       let id = Hashtbl.length t.cache in
-      if id > t.capacity then None
+      if id > t.capacity || String.length v > max_entry_length then None
       else (
         append_string t v;
         Hashtbl.add t.cache v id;

@@ -234,7 +234,7 @@ let test_dict_zeros () =
   Lwt.return_unit
 
 (* The dictionary is read by chunks: entries cross the chunk boundaries, and
-   an entry is longer than a chunk. *)
+   an entry is as long as a chunk. *)
 let test_dict_chunks () =
   rm_dir root;
   Unix.mkdir root 0o755;
@@ -242,7 +242,7 @@ let test_dict_chunks () =
   let rw = Dict.create_rw ~overwrite:true ~path |> Result.get_ok in
   let entries =
     List.init 200 (fun i ->
-        if i = 150 then String.make 100_000 'x'
+        if i = 150 then String.make Dict.max_entry_length 'x'
         else string_of_int i ^ String.make 1000 'a')
   in
   let add = List.iter (fun v -> ignore (Dict.index rw v : int option)) in
@@ -263,6 +263,70 @@ let test_dict_chunks () =
   Dict.close rw |> Result.get_ok;
   Lwt.return_unit
 
+(* An entry of exactly [Dict.max_entry_length] bytes is added and read back,
+   and a longer one is not added. *)
+let test_dict_max_entry_length () =
+  rm_dir root;
+  Unix.mkdir root 0o755;
+  let path = Filename.concat root "store.dict" in
+  let rw = Dict.create_rw ~overwrite:true ~path |> Result.get_ok in
+  let longest = String.make Dict.max_entry_length 'x' in
+  Alcotest.(check (option int)) "longest" (Some 0) (Dict.index rw longest);
+  Alcotest.(check (option int)) "too long" None (Dict.index rw (longest ^ "x"));
+  Dict.flush rw |> Result.get_ok;
+  let ro =
+    Dict.open_ro ~size:(Dict.end_poff rw) ~dead_header_size:0 path
+    |> Result.get_ok
+  in
+  Alcotest.(check (list (option string)))
+    "entries" [ Some longest; None ]
+    (List.map (Dict.find ro) [ 0; 1 ]);
+  Dict.close ro |> Result.get_ok;
+  Dict.close rw |> Result.get_ok;
+  Lwt.return_unit
+
+(* An entry longer than [Dict.max_entry_length] is refused when the
+   dictionary is opened and when it is reloaded. The whole entry is in the
+   file, so that only its length is wrong. *)
+let test_dict_entry_too_long () =
+  rm_dir root;
+  Unix.mkdir root 0o755;
+  let path = Filename.concat root "store.dict" in
+  let v_len = Dict.max_entry_length + 1 in
+  let length = Bytes.create 4 in
+  Bytes.set_int32_be length 0 (Int32.of_int v_len);
+  write_file path (Bytes.to_string length ^ String.make v_len 'x');
+  let size = Int63.of_int (4 + v_len) in
+  check_dict_error "open" `Decoding_error
+    (Dict.open_ro ~size ~dead_header_size:0 path
+    |> Result.map (fun d -> Dict.close d |> Result.get_ok));
+  let ro =
+    Dict.open_ro ~size:Int63.zero ~dead_header_size:0 path |> Result.get_ok
+  in
+  check_dict_error "reload" `Decoding_error (Dict.refresh_end_poff ro size);
+  Dict.close ro |> Result.get_ok;
+  Lwt.return_unit
+
+(* A step longer than [Dict.max_entry_length] is not added to the dictionary:
+   the inode stores it directly. *)
+let test_long_step () =
+  rm_dir root;
+  let step = String.make (Dict.max_entry_length + 1) 's' in
+  let* repo = Store.Repo.v (config ~fresh:true root) in
+  let* store = Store.main repo in
+  let* () = Store.set_exn ~info store [ step ] "b" in
+  let* () = Store.Repo.close repo in
+  let* repo = Store.Repo.v (config ~fresh:false root) in
+  let* store = Store.main repo in
+  let* v = Store.find store [ step ] in
+  Alcotest.(check (option string)) "value" (Some "b") v;
+  let* () = Store.Repo.close repo in
+  let dict = read_file (Filename.concat root "store.dict") in
+  Alcotest.(check bool)
+    "dictionary shorter than the step" true
+    (String.length dict < String.length step);
+  Lwt.return_unit
+
 let tests =
   [
     Alcotest_lwt.test_case "Corrupted control file" `Quick (fun _switch ->
@@ -279,4 +343,10 @@ let tests =
         test_dict_zeros);
     Alcotest_lwt.test_case "Dictionary read by chunks" `Quick (fun _switch ->
         test_dict_chunks);
+    Alcotest_lwt.test_case "Dictionary entry of the maximum length" `Quick
+      (fun _switch -> test_dict_max_entry_length);
+    Alcotest_lwt.test_case "Dictionary entry too long" `Quick (fun _switch ->
+        test_dict_entry_too_long);
+    Alcotest_lwt.test_case "Step too long for the dictionary" `Quick
+      (fun _switch -> test_long_step);
   ]
