@@ -1,3 +1,24 @@
+## Unreleased
+
+### Changed
+
+- **irmin-pack**
+  - Breaking change: `traverse_pack_file`, used by `irmin-fsck`, refuses the
+    entries longer than the new configuration key
+    `Irmin_pack.Conf.max_entry_length` (1 GB by default). It already refused
+    them on the stores which do not allow the GC. `irmin-fsck` uses the
+    default limit. The key must be positive and at most `Int32.max_int`, the
+    largest length that the index can hold (#2450, @balat)
+
+### Fixed
+
+- **irmin-pack**
+  - `traverse_pack_file`, used by `irmin-fsck`, checks the kind and the length
+    of each entry before using them. A corrupted file no longer makes it
+    allocate a buffer of any length, loop, skip entries or fail with an
+    unrelated exception: it stops with a "Corrupted data file?" error
+    (#2450, @balat)
+
 ## 3.11.0 (2025-06-19)
 
 ### Added

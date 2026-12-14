@@ -38,6 +38,7 @@ module Default = struct
   let use_fsync = false
   let no_migrate = false
   let lower_root = None
+  let max_entry_length = 1_000_000_000 (* 1 GB *)
 end
 
 open Irmin.Backend.Conf
@@ -100,6 +101,10 @@ module Key = struct
   let no_migrate =
     key ~spec ~doc:"Prevent migration of V1 and V2 stores" "no-migrate"
       Irmin.Type.bool Default.no_migrate
+
+  let max_entry_length =
+    key ~spec ~doc:"Maximum length in bytes of an entry of the pack file"
+      "max-entry-length" Irmin.Type.int Default.max_entry_length
 end
 
 let fresh config = get config Key.fresh
@@ -122,12 +127,26 @@ let indexing_strategy config = get config Key.indexing_strategy
 let use_fsync config = get config Key.use_fsync
 let no_migrate config = get config Key.no_migrate
 
+(* The lengths of the entries are stored on 32 bits in the index. The bound is
+   compared in [Int64], since [Int32.max_int] does not fit in the [int] of a
+   32-bit platform. *)
+let check_max_entry_length n =
+  if n <= 0 || Int64.of_int n > Int64.of_int32 Int32.max_int then
+    Fmt.invalid_arg
+      "Irmin_pack.Conf: max_entry_length is %d, it must be between 1 and %ld" n
+      Int32.max_int;
+  n
+
+let max_entry_length config =
+  check_max_entry_length (get config Key.max_entry_length)
+
 let init ?(fresh = Default.fresh) ?(readonly = Default.readonly)
     ?(lru_size = Default.lru_size) ?(lru_max_memory = Default.lru_max_memory)
     ?(index_log_size = Default.index_log_size)
     ?(merge_throttle = Default.merge_throttle)
     ?(indexing_strategy = Default.indexing_strategy)
     ?(use_fsync = Default.use_fsync) ?(no_migrate = Default.no_migrate)
+    ?(max_entry_length = Default.max_entry_length)
     ?(lower_root = Default.lower_root) root =
   let config = empty spec in
   let config = add config Key.root root in
@@ -141,4 +160,7 @@ let init ?(fresh = Default.fresh) ?(readonly = Default.readonly)
   let config = add config Key.indexing_strategy indexing_strategy in
   let config = add config Key.use_fsync use_fsync in
   let config = add config Key.no_migrate no_migrate in
+  let config =
+    add config Key.max_entry_length (check_max_entry_length max_entry_length)
+  in
   verify config
