@@ -67,14 +67,17 @@ let spawn_graphql_server () =
   let event_loop = server_of_repo repo in
   { event_loop; store = main }
 
-let rec retry n f =
-  let retries = ref 0 in
-  Lwt.catch f (fun e ->
-      if n = 0 then Lwt.fail e
-      else
-        Lwt_unix.sleep (0.1 *. float !retries) >>= fun () ->
-        incr retries;
-        retry (n + 1) f)
+(** [retry n f] runs [f], and runs it again at most [n] times while it raises,
+    waiting a bit longer each time. It fails if the last try raises. *)
+let retry n f =
+  let rec aux i =
+    Lwt.catch f (fun e ->
+        if i >= n then
+          Alcotest.failf "No answer from the GraphQL server after %d tries: %s"
+            (n + 1) (Printexc.to_string e)
+        else Lwt_unix.sleep (0.1 *. float (i + 1)) >>= fun () -> aux (i + 1))
+  in
+  aux 0
 
 type param =
   | Var of string
