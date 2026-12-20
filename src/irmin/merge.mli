@@ -73,6 +73,9 @@ val v : 'a Type.t -> 'a f -> 'a t
 val f : 'a t -> 'a f
 (** [f m] is [m]'s merge function. *)
 
+val dt : 'a t -> 'a Type.t
+(** [dt m] is [m]'s data type. *)
+
 val seq : 'a t list -> 'a t
 (** Call the merge functions in sequence. Stop as soon as one is {e not}
     returning a conflict. *)
