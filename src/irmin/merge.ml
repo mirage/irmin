@@ -41,6 +41,7 @@ type 'a t = 'a Type.t * 'a f
 
 let v t f = (t, f)
 let f (x : 'a t) = snd x
+let dt (x : 'a t) = fst x
 
 let conflict fmt =
   ksprintf
