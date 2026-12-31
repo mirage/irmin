@@ -8,18 +8,11 @@
  (modules generate)
  (libraries irmin-tezos irmin-pack irmin-pack.unix))
 
-(rule
- (alias generate-cli-test-data)
- (targets data)
- (action
-  (run %{exe:generate.exe})))
-
 (cram
  (package irmin-tezos)
  (deps
   (file irmin_fsck.exe)
-  (file data)
-  (alias generate-cli-test-data)))
+  (file generate.exe)))
 
 ;FIXME: we should not depend on the version of cmdliner
 ;(rule
