@@ -1,5 +1,8 @@
+Generate the stores
+  $ ../generate.exe
+
 Running stat on a v3 store always
-  $ STORE=PACK ../irmin_fsck.exe stat ../data/always 2>&1 | cat -e | tail -n 10
+  $ STORE=PACK ../irmin_fsck.exe stat data/always 2>&1 | cat -e | tail -n 10
     "hash_size": {$
       "Bytes": 64$
     },$
@@ -12,7 +15,7 @@ Running stat on a v3 store always
   }
 
 Running stat on a v3 store minimal
-  $ STORE=PACK ../irmin_fsck.exe stat ../data/minimal 2>&1 | cat -e | tail -n 10
+  $ STORE=PACK ../irmin_fsck.exe stat data/minimal 2>&1 | cat -e | tail -n 10
     "hash_size": {$
       "Bytes": 64$
     },$
@@ -25,7 +28,7 @@ Running stat on a v3 store minimal
   }
 
 Running stat on a v3 store GCed
-  $ STORE=PACK ../irmin_fsck.exe stat ../data/gced 2>&1 | cat -e | tail -n 10
+  $ STORE=PACK ../irmin_fsck.exe stat data/gced 2>&1 | cat -e | tail -n 10
     "hash_size": {$
       "Bytes": 64$
     },$
@@ -38,7 +41,7 @@ Running stat on a v3 store GCed
   }
 
 Running stat on a v3 store snapshot
-  $ STORE=PACK ../irmin_fsck.exe stat ../data/snapshot 2>&1 | cat -e | tail -n 10
+  $ STORE=PACK ../irmin_fsck.exe stat data/snapshot 2>&1 | cat -e | tail -n 10
     "hash_size": {$
       "Bytes": 64$
     },$
@@ -51,7 +54,7 @@ Running stat on a v3 store snapshot
   }
 
 Running index-integrity-check on a v3 store always
-  $ STORE=PACK ../irmin_fsck.exe integrity-check-index --always ../data/always 2>&1 | cat -e | tail -n 10
+  $ STORE=PACK ../irmin_fsck.exe integrity-check-index --always data/always 2>&1 | cat -e | tail -n 10
     { "Commit_v1" = 0;$
       "Commit_v2" = 3;$
       "Contents" = 3;$
@@ -64,7 +67,7 @@ Running index-integrity-check on a v3 store always
       "Missing entries" = 0 }$
 
 Running index-integrity-check on a v3 store minimal
-  $ STORE=PACK ../irmin_fsck.exe integrity-check-index ../data/minimal 2>&1 | cat -e | tail -n 10
+  $ STORE=PACK ../irmin_fsck.exe integrity-check-index data/minimal 2>&1 | cat -e | tail -n 10
     { "Commit_v1" = 0;$
       "Commit_v2" = 3;$
       "Contents" = 5;$
@@ -77,7 +80,7 @@ Running index-integrity-check on a v3 store minimal
       "Missing entries" = 0 }$
 
 Running index-integrity-check on a v3 store GCed
-  $ STORE=PACK ../irmin_fsck.exe integrity-check-index ../data/gced 2>&1 | cat -e | tail -n 10
+  $ STORE=PACK ../irmin_fsck.exe integrity-check-index data/gced 2>&1 | cat -e | tail -n 10
     { "Commit_v1" = 0;$
       "Commit_v2" = 1;$
       "Contents" = 2;$
@@ -90,7 +93,7 @@ Running index-integrity-check on a v3 store GCed
       "Missing entries" = 0 }$
 
 Running index-integrity-check on a v3 store snapshot
-  $ STORE=PACK ../irmin_fsck.exe integrity-check-index ../data/snapshot 2>&1 | cat -e | tail -n 10
+  $ STORE=PACK ../irmin_fsck.exe integrity-check-index data/snapshot 2>&1 | cat -e | tail -n 10
     { "Commit_v1" = 0;$
       "Commit_v2" = 1;$
       "Contents" = 2;$
